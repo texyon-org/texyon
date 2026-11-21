@@ -67,6 +67,7 @@ impl PoolCursor<'_> {
         let start = self.pool.str_start(str);
         self.pool
             .copy_range_raw(start + range.start..start + range.end, self.end);
+        self.end += range.len();
     }
 
     pub fn insert_str(&mut self, str: StrNumber, offset: usize) {

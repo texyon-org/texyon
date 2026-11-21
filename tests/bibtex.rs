@@ -274,3 +274,8 @@ fn test_empty_name() {
 fn test_many_globals() {
     TestCase::new(&["globals", "many_globals"]).go();
 }
+
+#[test]
+fn test_text_prefix() {
+    TestCase::new(&["prefix", "text_prefix"]).go();
+}
