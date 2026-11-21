@@ -4,5 +4,9 @@ The top-level auxiliary file: text_prefix.aux
 The style file: text_prefix.bst
 Database file #1: text_prefix.bib
 Warning--"{\'{e}" isn't a brace-balanced string
-while executing--line 19 of file text_prefix.bst
-(There was 1 warning)
+while executing--line 21 of file text_prefix.bst
+Warning--"-}-9-Jr{\AE}," isn't a brace-balanced string
+while executing--line 21 of file text_prefix.bst
+Warning--"{\ss}}a{\relax x}{\v{c}}" isn't a brace-balanced string
+while executing--line 21 of file text_prefix.bst
+(There were 3 warnings)

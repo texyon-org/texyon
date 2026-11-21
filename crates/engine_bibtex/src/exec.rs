@@ -1810,7 +1810,7 @@ fn interp_purify(
 
     let mut scratch = Vec::from(pool.get_str(s1));
     let mut idx = 0;
-    let mut brace_level: i32 = 0;
+    let mut brace_level: usize = 0;
     let mut write_idx = 0;
 
     while idx < scratch.len() {
@@ -2039,7 +2039,7 @@ fn interp_text_len(
 
     let str = pool.get_str(s1);
     let mut idx = 0;
-    let mut brace_level: i32 = 0;
+    let mut brace_level: usize = 0;
     let mut num_chars = 0;
     while idx < str.len() {
         idx += 1;

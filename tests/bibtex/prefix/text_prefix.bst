@@ -14,6 +14,8 @@ FUNCTION {fill}
   "{\'{e}" show
   "{\'E}." show
   "{\ae}{\OE} {\ss}x" show
+  "-}-9-Jr{\AE}," show
+  "{\ss}}a{\relax x}{\v{c}}" show
 }
 READ
 EXECUTE {fill}
