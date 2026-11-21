@@ -1579,7 +1579,7 @@ fn interp_format_name(
             jr_end = last_end;
 
             let mut second_loop = true;
-            while von_start < last_end - 1 {
+            while von_start + 1 < last_end {
                 name_ptr = buffers.name_tok(von_start);
                 name_ptr2 = buffers.name_tok(von_start + 1);
                 if von_token_found(buffers, hash, pool, &mut name_ptr, name_ptr2) {

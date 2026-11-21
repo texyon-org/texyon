@@ -264,3 +264,13 @@ fn test_missing_bst() {
         .test_bbl(false)
         .go();
 }
+
+#[test]
+fn test_empty_name() {
+    TestCase::new(&["names", "empty_name"]).go();
+}
+
+#[test]
+fn test_many_globals() {
+    TestCase::new(&["globals", "many_globals"]).go();
+}
