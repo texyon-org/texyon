@@ -2055,8 +2055,8 @@ fn interp_text_len(
                             _ => (),
                         }
                         idx += 1;
-                        num_chars += 1;
                     }
+                    num_chars += 1;
                 }
             }
             b'}' => {
@@ -2211,6 +2211,7 @@ fn interp_width(
             b'{' => {
                 brace_level += 1;
                 if brace_level == 1 && idx + 1 < str.len() && str[idx + 1] == b'\\' {
+                    idx += 1;
                     while idx < str.len() && brace_level > 0 {
                         idx += 1;
                         let old_idx = idx;

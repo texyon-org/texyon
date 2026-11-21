@@ -277,5 +277,7 @@ fn test_many_globals() {
 
 #[test]
 fn test_text_prefix() {
-    TestCase::new(&["prefix", "text_prefix"]).go();
+    TestCase::new(&["prefix", "text_prefix"])
+        .expect(Ok(TexOutcome::Warnings))
+        .go();
 }
