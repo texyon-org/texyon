@@ -281,3 +281,8 @@ fn test_text_prefix() {
         .expect(Ok(TexOutcome::Warnings))
         .go();
 }
+
+#[test]
+fn test_macro_spaces() {
+    TestCase::new(&["macros", "spaces"]).go();
+}
