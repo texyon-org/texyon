@@ -6,7 +6,7 @@
 //! memory and sends their address, the native host sends the bytes inline.
 //! Lengths and positions are in PostScript big points.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
@@ -141,6 +141,38 @@ pub struct ListPatch<T> {
     /// Items after them.
     pub append: Vec<T>,
 }
+
+impl<T> ListPatch<T> {
+    /// Apply to `list`, the list as last received.
+    pub fn apply(self, list: &mut Vec<T>) -> Result<(), PatchPastEnd> {
+        if self.keep > list.len() {
+            return Err(PatchPastEnd {
+                keep: self.keep,
+                held: list.len(),
+            });
+        }
+        list.truncate(self.keep);
+        list.extend(self.append);
+        Ok(())
+    }
+}
+
+/// A patch that keeps more items than the list it was applied to holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PatchPastEnd {
+    /// Items the patch keeps.
+    pub keep: usize,
+    /// Items the list held.
+    pub held: usize,
+}
+
+impl fmt::Display for PatchPastEnd {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "a patch keeps {} items of {}", self.keep, self.held)
+    }
+}
+
+impl std::error::Error for PatchPastEnd {}
 
 /// How much a diagnostic matters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
@@ -510,5 +542,36 @@ impl<B> Response<B> {
         Self::Error {
             message: message.to_string(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ListPatch, PatchPastEnd};
+
+    #[test]
+    fn a_list_patch_keeps_its_prefix_and_appends() {
+        let mut list = vec![1, 2, 3];
+        ListPatch {
+            keep: 1,
+            append: vec![7, 8],
+        }
+        .apply(&mut list)
+        .unwrap();
+        assert_eq!(list, [1, 7, 8]);
+    }
+
+    #[test]
+    fn a_list_patch_past_the_end_leaves_the_list() {
+        let mut list = vec![1];
+        let patch = ListPatch {
+            keep: 2,
+            append: vec![9],
+        };
+        assert_eq!(
+            patch.apply(&mut list),
+            Err(PatchPastEnd { keep: 2, held: 1 })
+        );
+        assert_eq!(list, [1]);
     }
 }

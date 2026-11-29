@@ -12,13 +12,13 @@ use std::{
     },
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use texyon_preview_protocol::{
     frame,
     pack::{MANIFEST, PackManifest},
     session::{
-        CompileReport, Diagnostic, HostRequest, InlineBytes, ListPatch, PageOverlay, Request,
-        Response, SESSION_PROTOCOL_VERSION, SessionRequest,
+        CompileReport, Diagnostic, HostRequest, InlineBytes, PageOverlay, Request, Response,
+        SESSION_PROTOCOL_VERSION, SessionRequest,
     },
 };
 
@@ -157,21 +157,10 @@ impl Held {
                 self.page_overlays[info.index] = info.overlay;
             }
         }
-        apply(&mut self.log, &mut report.log)?;
-        apply(&mut self.diagnostics, &mut report.diagnostics)
+        report.log.clone().apply(&mut self.log)?;
+        report.diagnostics.clone().apply(&mut self.diagnostics)?;
+        Ok(())
     }
-}
-
-fn apply<T>(held: &mut Vec<T>, patch: &mut ListPatch<T>) -> Result<()> {
-    ensure!(
-        patch.keep <= held.len(),
-        "a patch keeps {} items of {}",
-        patch.keep,
-        held.len()
-    );
-    held.truncate(patch.keep);
-    held.append(&mut patch.append);
-    Ok(())
 }
 
 impl Session {

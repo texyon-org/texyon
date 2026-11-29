@@ -20,9 +20,7 @@ use texyon_bridge_core::{BridgeHost, CoreBridgeLauncher, Held, MinimalDriver, Se
 use texyon_io_base::stdstreams::BufferedPrimaryIo;
 use texyon_preview_protocol::{
     FramePhase, OperationMetrics, ProtocolLimits, RequestSeq, SourceFile,
-    session::{
-        CompileReport, InlineBytes, ListPatch, PageOverlay, Response, SessionRequest, Severity,
-    },
+    session::{CompileReport, InlineBytes, PageOverlay, Response, SessionRequest, Severity},
 };
 use texyon_preview_render::{
     NullBackend, RenderError, Resource, ResourceKind, ResourceProvider, ResourceRequest,
@@ -1630,14 +1628,6 @@ fn protocol_compile(
     }
 }
 
-fn patched<T: Clone>(held: &[T], patch: &ListPatch<T>) -> Vec<T> {
-    assert!(
-        patch.keep <= held.len(),
-        "the patch keeps more than was sent"
-    );
-    [&held[..patch.keep], &patch.append[..]].concat()
-}
-
 /// The transcript and diagnostics a fresh session reports for `text`.
 fn fresh_report(
     text: &str,
@@ -1698,8 +1688,8 @@ fn resumed_runs_patch_the_transcript_and_diagnostics_exactly() {
                 report.log.keep
             );
         }
-        log = patched(&log, &report.log);
-        diagnostics = patched(&diagnostics, &report.diagnostics);
+        report.log.apply(&mut log).unwrap();
+        report.diagnostics.apply(&mut diagnostics).unwrap();
         assert_eq!(&log, want_log, "revision {revision}");
         assert_eq!(&diagnostics, want_diagnostics, "revision {revision}");
     }
@@ -1730,8 +1720,10 @@ fn transcript_and_diagnostics_patch_what_the_session_last_sent() {
     let temp = tempfile::tempdir().unwrap();
     let mut session = plain_session(temp.path(), false);
     let first = protocol_compile(&mut session, 1, clean);
-    let mut log = patched(&[], &first.log);
-    let mut diagnostics = patched(&[], &first.diagnostics);
+    let mut log = Vec::new();
+    let mut diagnostics = Vec::new();
+    first.log.apply(&mut log).unwrap();
+    first.diagnostics.apply(&mut diagnostics).unwrap();
     assert_eq!(log, clean_log);
 
     for (revision, text, want_log, want_diagnostics) in [
@@ -1744,8 +1736,8 @@ fn transcript_and_diagnostics_patch_what_the_session_last_sent() {
             "revision {revision} resent the transcript, keeping {} lines",
             report.log.keep
         );
-        log = patched(&log, &report.log);
-        diagnostics = patched(&diagnostics, &report.diagnostics);
+        report.log.apply(&mut log).unwrap();
+        report.diagnostics.apply(&mut diagnostics).unwrap();
         assert_eq!(&log, want_log, "revision {revision}");
         assert_eq!(&diagnostics, want_diagnostics, "revision {revision}");
     }

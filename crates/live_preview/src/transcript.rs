@@ -95,13 +95,6 @@ fn common_prefix(a: &[u8], b: &[u8]) -> usize {
 mod tests {
     use super::*;
 
-    /// Apply `patch` to `held` the way a host does.
-    fn apply(held: &mut Vec<String>, patch: ListPatch<String>) {
-        assert!(patch.keep <= held.len());
-        held.truncate(patch.keep);
-        held.extend(patch.append);
-    }
-
     fn split(text: &str) -> Vec<String> {
         text.split('\n').map(str::to_owned).collect()
     }
@@ -162,7 +155,7 @@ mod tests {
         let mut sent = SentTranscript::default();
         let mut held = Vec::new();
         for text in texts {
-            apply(&mut held, sent.patch(text.as_bytes()));
+            sent.patch(text.as_bytes()).apply(&mut held).unwrap();
             assert_eq!(held, split(text), "after {text:?}");
             assert_eq!(sent.bytes(), text.as_bytes());
         }
