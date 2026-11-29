@@ -4,7 +4,28 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const { encode } = require("@msgpack/msgpack");
 
-const { FrameReader, MAX_FRAME_BYTES, frame } = require("../engine");
+const cp = require("node:child_process");
+const { EventEmitter } = require("node:events");
+
+const { FrameReader, MAX_FRAME_BYTES, NativeEngine, frame } = require("../engine");
+
+/** The arguments `options` start the server with. */
+function spawnArgs(t, options) {
+  const spawn = t.mock.method(cp, "spawn", () => {
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    return child;
+  });
+  new NativeEngine("texyon", { cwd: "/doc", onExit() {}, onStderr() {}, ...options });
+  return spawn.mock.calls[0].arguments[1];
+}
+
+test("the checkpoint memory setting reaches the server", (t) => {
+  assert.deepEqual(spawnArgs(t, {}), ["preview", "--protocol", "3"]);
+  t.mock.restoreAll();
+  assert.deepEqual(spawnArgs(t, { checkpointMib: 256 }), ["preview", "--protocol", "3", "--ladder-mib", "256"]);
+});
 
 test("frames carry their length and survive arbitrary chunking", () => {
   const messages = [{ status: "ok" }, { status: "exported", data: new Uint8Array([0, 255, 7]) }];

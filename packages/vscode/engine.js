@@ -71,11 +71,12 @@ class FrameReader {
  * `cancel`, which stops the running operation and gets no reply.
  */
 class NativeEngine {
-  constructor(executable, { cwd, pack, onExit, onStderr }) {
+  constructor(executable, { cwd, pack, checkpointMib, onExit, onStderr }) {
     this.waiting = [];
     this.closed = false;
     const args = ["preview", "--protocol", String(PROTOCOL_VERSION)];
     if (pack) args.push("--pack", pack);
+    if (checkpointMib) args.push("--ladder-mib", String(checkpointMib));
     this.process = cp.spawn(executable, args, {
       cwd,
       stdio: ["pipe", "pipe", "pipe"]

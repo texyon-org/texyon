@@ -71,6 +71,7 @@ class PreviewSession {
     this.engine = new NativeEngine(executable, {
       cwd: this.root,
       pack,
+      checkpointMib: configuration.get("checkpointMemory", 64),
       onStderr: (text) => this.output.append(text),
       onExit: (code, signal) => this.onExit(code, signal)
     });
