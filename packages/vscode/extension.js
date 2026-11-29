@@ -8,6 +8,7 @@ const { diagnosticsByFile } = require("./diagnostics");
 const { NativeEngine } = require("./engine");
 const { HeldReport } = require("./held");
 const { CompileLoop } = require("./loop");
+const { Pacer } = require("./pacer");
 const { PreviewPanel } = require("./panel");
 const { childLogicalPath, sourceFilePath } = require("./path-authority");
 const { SourceTracker } = require("./sources");
@@ -34,6 +35,10 @@ class PreviewSession {
     this.disposables = [];
     this.view = { viewport: [0, 0], scale: 2 };
     this.sources = new SourceTracker();
+    this.diagnosticsPacer = new Pacer(() => {
+      const diagnostics = this.held.takeDiagnostics();
+      if (diagnostics) this.showDiagnostics(diagnostics);
+    });
 
     this.panel = new PreviewPanel(context, `Preview: ${this.primary}`, (message) => this.onViewerMessage(message));
     this.panel.onDispose = () => this.dispose();
@@ -49,6 +54,7 @@ class PreviewSession {
         const logical = this.logicalPath(event.document);
         if (logical === null || event.contentChanges.length === 0) return;
         this.sources.change(logical, event.contentChanges);
+        this.diagnosticsPacer.edited();
         this.loop.schedule();
       })
     );
@@ -129,10 +135,7 @@ class PreviewSession {
         scale: this.view.scale
       });
     }
-    if (report.published || report.aborted) {
-      const diagnostics = this.held.takeDiagnostics();
-      if (diagnostics) this.showDiagnostics(diagnostics);
-    }
+    if ((report.published || report.aborted) && !this.held.diagnosticsShown) this.diagnosticsPacer.request();
     if (report.aborted) this.output.appendLine(`[preview] run abandoned: ${report.aborted}`);
     for (const message of report.messages) this.output.appendLine(`[preview] ${message}`);
     const errors = this.held.diagnostics.filter((diagnostic) => diagnostic.severity === "error").length;
@@ -278,6 +281,7 @@ class PreviewSession {
     this.loop.stop();
     void this.engine.close();
     for (const disposable of this.disposables.splice(0)) disposable.dispose();
+    this.diagnosticsPacer.stop();
     this.diagnostics.clear();
     void vscode.commands.executeCommand("setContext", "texyon.previewOpen", false);
     if (!retainPanel) this.panel.dispose();
