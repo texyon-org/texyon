@@ -11,6 +11,7 @@ mod raster_patch;
 mod session;
 mod sink;
 mod source;
+mod transcript;
 
 #[cfg(feature = "native")]
 mod native;
@@ -40,7 +41,7 @@ pub use publication::{
     PublicationError,
 };
 pub use session::{
-    CompileOutput, PageOverlay, PreviewSession, RasterPage, RenderedPage, SessionConfig,
+    CompileOutput, PageInfo, PageOverlay, PreviewSession, RasterPage, RenderedPage, SessionConfig,
     SessionHost,
 };
 pub use sink::CollectingSink;

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::{SourceLocation, SyncRectPayload};
 
 /// Version of these messages. A native client passes it to the server, which refuses a mismatch.
-pub const SESSION_PROTOCOL_VERSION: u32 = 2;
+pub const SESSION_PROTOCOL_VERSION: u32 = 3;
 
 /// Bytes carried inline, for a host on the other side of a byte stream.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -111,13 +111,35 @@ pub struct Destination {
 }
 
 /// What a viewer draws over one page.
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PageOverlay {
     /// Clickable regions.
     pub links: Vec<Link>,
     /// Named link targets.
     pub destinations: Vec<Destination>,
+}
+
+/// One page's size and overlay.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageInfo {
+    /// Zero-based page index.
+    pub index: usize,
+    /// Width and height in bp.
+    pub size: [f32; 2],
+    /// Links and destinations.
+    pub overlay: PageOverlay,
+}
+
+/// A list as this session last sent it, cut after `keep` items with `append` following.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListPatch<T> {
+    /// Items kept from the front of the previous list.
+    pub keep: usize,
+    /// Items after them.
+    pub append: Vec<T>,
 }
 
 /// How much a diagnostic matters.
@@ -368,7 +390,7 @@ pub enum Outcome {
     Errors,
 }
 
-/// The result of one compile, as a patch: `pages` and `rasters` hold only changed pages.
+/// The result of one compile, as a patch against what this session sent before.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompileReport<B> {
@@ -383,14 +405,12 @@ pub struct CompileReport<B> {
     pub changed: Vec<usize>,
     /// Removed page indices.
     pub removed: Vec<usize>,
-    /// Width and height of every page.
-    pub page_sizes: Vec<[f32; 2]>,
-    /// Links and destinations of every page.
-    pub page_overlays: Vec<PageOverlay>,
-    /// Pages after this patch.
+    /// Size and overlay of each added or changed page, in a published report.
+    pub page_info: Vec<PageInfo>,
+    /// Pages after this patch. A published report drops every page past it.
     pub page_count: usize,
-    /// The TeX transcript.
-    pub log: String,
+    /// The TeX transcript by line, its text the lines joined with `\n`.
+    pub log: ListPatch<String>,
     /// How TeX graded the run.
     pub outcome: Outcome,
     /// Why the run was abandoned, keeping the last frame.
@@ -400,7 +420,7 @@ pub struct CompileReport<B> {
     /// Status lines from the host and the renderer.
     pub messages: Vec<String>,
     /// Errors and warnings by source line.
-    pub diagnostics: Vec<Diagnostic>,
+    pub diagnostics: ListPatch<Diagnostic>,
     /// Checkpoints held for rewinding.
     pub checkpoint_rungs: usize,
     /// Bytes those checkpoints hold.

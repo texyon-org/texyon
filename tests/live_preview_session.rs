@@ -14,11 +14,15 @@ use texyon::live_preview::{
     AssembledDocument, DocumentAssembler, DocumentFragment, DocumentRoot, FramePatch, FrameSink,
     PreviewSession, PreviewWorkerProcessor, ResidentEngineOutput, ResidentEngineSupport,
     ResidentPreviewProcessor, ResidentXeTeX, SessionConfig, SessionHost, SourceSet, WorkerRun,
+    handle,
 };
 use texyon_bridge_core::{BridgeHost, CoreBridgeLauncher, Held, MinimalDriver, SecuritySettings};
 use texyon_io_base::stdstreams::BufferedPrimaryIo;
 use texyon_preview_protocol::{
     FramePhase, OperationMetrics, ProtocolLimits, RequestSeq, SourceFile,
+    session::{
+        CompileReport, InlineBytes, ListPatch, PageOverlay, Response, SessionRequest, Severity,
+    },
 };
 use texyon_preview_render::{
     NullBackend, RenderError, Resource, ResourceKind, ResourceProvider, ResourceRequest,
@@ -928,7 +932,10 @@ fn resident_transcript(
             runner.continue_tail(&cancellation).unwrap();
         }
     }
-    let log = runner.written_file("main.log").expect("no transcript");
+    let log = runner
+        .written_file("main.log")
+        .expect("no transcript")
+        .to_vec();
     runner.finish().unwrap();
     log
 }
@@ -1528,14 +1535,14 @@ impl SessionHost for InlineSources {
     }
 }
 
-/// Compile `text` once, then run one full pass, returning that pass's
-/// transcript and whether it asked for another.
-fn compile_then_full_pass(text: &str) -> (String, bool) {
-    let temp = tempfile::tempdir().unwrap();
-    let mut session = PreviewSession::new(
+/// A plain TeX session over `root` whose sources all arrive inline.
+fn plain_session(
+    root: &std::path::Path,
+) -> PreviewSession<ClassicResources, NullBackend, InlineSources> {
+    PreviewSession::new(
         SessionConfig {
             engine: EnginePreviewConfig::new("plain.fmt"),
-            root: DocumentRoot::new(temp.path()).unwrap(),
+            root: DocumentRoot::new(root).unwrap(),
             primary: "main.tex".into(),
             raster: false,
             patches: false,
@@ -1548,8 +1555,15 @@ fn compile_then_full_pass(text: &str) -> (String, bool) {
         ClassicResources,
         NullBackend,
         InlineSources,
-    );
-    let first = session
+    )
+}
+
+/// Compile `text` once, then run one full pass, returning that pass's
+/// transcript and whether it asked for another.
+fn compile_then_full_pass(text: &str) -> (String, bool) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = plain_session(temp.path());
+    session
         .compile(
             [("main.tex".to_owned(), 1)].into(),
             Default::default(),
@@ -1558,10 +1572,11 @@ fn compile_then_full_pass(text: &str) -> (String, bool) {
             None,
         )
         .unwrap();
-    assert!(String::from_utf8_lossy(&first.log).contains("read=none"));
-    let (pass, rerun) = session.full_pass().unwrap();
+    assert!(String::from_utf8_lossy(session.log()).contains("read=none"));
+    let (_, rerun) = session.full_pass().unwrap();
+    let log = String::from_utf8_lossy(session.log()).into_owned();
     session.finish().unwrap();
-    (String::from_utf8_lossy(&pass.log).into_owned(), rerun)
+    (log, rerun)
 }
 
 /// Reads `\jobname.aux` at the start and writes `written` to it at the end,
@@ -1579,6 +1594,189 @@ fn aux_round_trip(written: &str) -> String {
         "\\immediate\\openout1=\\jobname.aux \\immediate\\write1{{{written}}}\\immediate\\closeout1\n\\bye\n"
     ));
     text
+}
+
+/// Compile `text` at `revision` through the protocol, as a host would.
+fn protocol_compile(
+    session: &mut PreviewSession<ClassicResources, NullBackend, InlineSources>,
+    revision: u64,
+    text: &str,
+) -> CompileReport<InlineBytes> {
+    let request = SessionRequest::Compile {
+        files: [("main.tex".to_owned(), revision)].into(),
+        edits: Default::default(),
+        texts: [("main.tex".to_owned(), text.to_owned())].into(),
+        viewport: None,
+        scale: None,
+    };
+    match handle::<_, _, _, InlineBytes>(session, request) {
+        Response::Compiled(report) => *report,
+        other => panic!("expected a compile report, got {other:?}"),
+    }
+}
+
+fn patched<T: Clone>(held: &[T], patch: &ListPatch<T>) -> Vec<T> {
+    assert!(
+        patch.keep <= held.len(),
+        "the patch keeps more than was sent"
+    );
+    [&held[..patch.keep], &patch.append[..]].concat()
+}
+
+/// The transcript and diagnostics a fresh session reports for `text`.
+fn fresh_report(
+    text: &str,
+) -> (
+    Vec<String>,
+    Vec<texyon_preview_protocol::session::Diagnostic>,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = plain_session(temp.path());
+    let report = protocol_compile(&mut session, 1, text);
+    session.finish().unwrap();
+    assert_eq!(report.log.keep, 0);
+    assert_eq!(report.diagnostics.keep, 0);
+    (report.log.append, report.diagnostics.append)
+}
+
+/// A document long enough to resume past its start, warning every 300 lines.
+fn warning_document(late: &str) -> String {
+    let mut text = String::from("\\hsize=220pt\n");
+    for index in 0..2400 {
+        if index % 300 == 0 {
+            text.push_str(&format!(
+                "\\message{{Package demo Warning: mark {index}}}\n"
+            ));
+        }
+        text.push_str(&format!(
+            "line {index} has enough words for typesetting\\par\n"
+        ));
+    }
+    text.push_str(late);
+    text.push_str("\\bye\n");
+    text
+}
+
+#[test]
+fn resumed_runs_patch_the_transcript_and_diagnostics_exactly() {
+    let _serial = session_test_lock();
+    util::set_test_root();
+    let texts = [
+        warning_document(""),
+        warning_document("\\message{Package demo Warning: late}\n"),
+        warning_document("An \\undefinedlate error\\par\n"),
+        warning_document(""),
+    ];
+    let fresh: Vec<_> = texts.iter().map(|text| fresh_report(text)).collect();
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = plain_session(temp.path());
+    let mut log = Vec::new();
+    let mut diagnostics = Vec::new();
+    for (revision, (text, (want_log, want_diagnostics))) in texts.iter().zip(&fresh).enumerate() {
+        let report = protocol_compile(&mut session, revision as u64 + 1, text);
+        if revision > 0 {
+            assert!(
+                report.diagnostics.keep >= 8 && report.log.keep > 0,
+                "revision {revision} resent from diagnostic {} and line {}",
+                report.diagnostics.keep,
+                report.log.keep
+            );
+        }
+        log = patched(&log, &report.log);
+        diagnostics = patched(&diagnostics, &report.diagnostics);
+        assert_eq!(&log, want_log, "revision {revision}");
+        assert_eq!(&diagnostics, want_diagnostics, "revision {revision}");
+    }
+    assert_eq!(
+        String::from_utf8_lossy(session.log()),
+        fresh[3].0.join("\n")
+    );
+    session.finish().unwrap();
+}
+
+#[test]
+fn transcript_and_diagnostics_patch_what_the_session_last_sent() {
+    let _serial = session_test_lock();
+    util::set_test_root();
+    let clean = "A\\bye\n";
+    let broken = "A\\undefinedhere\\bye\n";
+    let (clean_log, clean_diagnostics) = fresh_report(clean);
+    let (broken_log, broken_diagnostics) = fresh_report(broken);
+    assert_eq!(clean_diagnostics, []);
+    assert_eq!(
+        broken_diagnostics
+            .iter()
+            .map(|diagnostic| (diagnostic.severity, diagnostic.line))
+            .collect::<Vec<_>>(),
+        [(Severity::Error, Some(1))]
+    );
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = plain_session(temp.path());
+    let first = protocol_compile(&mut session, 1, clean);
+    let mut log = patched(&[], &first.log);
+    let mut diagnostics = patched(&[], &first.diagnostics);
+    assert_eq!(log, clean_log);
+
+    for (revision, text, want_log, want_diagnostics) in [
+        (2, broken, &broken_log, &broken_diagnostics),
+        (3, clean, &clean_log, &clean_diagnostics),
+    ] {
+        let report = protocol_compile(&mut session, revision, text);
+        assert!(
+            report.log.keep > 0 && report.log.append.len() < want_log.len(),
+            "revision {revision} resent the transcript, keeping {} lines",
+            report.log.keep
+        );
+        log = patched(&log, &report.log);
+        diagnostics = patched(&diagnostics, &report.diagnostics);
+        assert_eq!(&log, want_log, "revision {revision}");
+        assert_eq!(&diagnostics, want_diagnostics, "revision {revision}");
+    }
+    session.finish().unwrap();
+}
+
+#[test]
+fn page_info_holds_the_added_and_changed_pages() {
+    let _serial = session_test_lock();
+    util::set_test_root();
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = plain_session(temp.path());
+    let pages = |report: &CompileReport<InlineBytes>| {
+        (
+            report.page_count,
+            report
+                .page_info
+                .iter()
+                .map(|info| info.index)
+                .collect::<Vec<_>>(),
+        )
+    };
+
+    let two = protocol_compile(&mut session, 1, "A\\vfill\\eject\nB\\bye\n");
+    assert_eq!(pages(&two), (2, vec![0, 1]));
+    assert_eq!(
+        two.page_info[0].overlay,
+        PageOverlay {
+            links: vec![],
+            destinations: vec![]
+        }
+    );
+    let edited = protocol_compile(&mut session, 2, "A\\vfill\\eject\nC\\bye\n");
+    assert_eq!(edited.changed, [1]);
+    assert_eq!(pages(&edited), (2, vec![1]));
+    let unchanged = protocol_compile(&mut session, 3, "A\\vfill\\eject\nC\\bye\n");
+    assert_eq!(pages(&unchanged), (2, vec![]));
+    let three = protocol_compile(
+        &mut session,
+        4,
+        "A\\vfill\\eject\nC\\vfill\\eject\nD\\bye\n",
+    );
+    assert_eq!(pages(&three), (3, vec![2]));
+    let one = protocol_compile(&mut session, 5, "A\\bye\n");
+    assert_eq!(pages(&one), (1, vec![]));
+    session.finish().unwrap();
 }
 
 #[test]
@@ -1711,8 +1909,8 @@ fn resident_processor_publishes_engine_output_as_svg_frame() {
     let (frame, metrics, tail_pending) = &events[1];
     assert_eq!(frame.phase, FramePhase::Foreground);
     assert!(*tail_pending);
-    assert_eq!(frame.pages.len(), 4);
-    assert_eq!(frame.changed, [0]);
+    assert_eq!(frame.page_count, 4);
+    assert_eq!(frame.changed_indices(), [0]);
     assert!(frame.removed.is_empty());
     assert!(metrics.checkpoint_rungs > 0);
     assert!(metrics.checkpoint_bytes > 0);
@@ -1725,7 +1923,7 @@ fn resident_processor_publishes_engine_output_as_svg_frame() {
     let (frame, metrics, tail_pending) = &events[2];
     assert_eq!(frame.phase, FramePhase::TailSettle);
     assert!(!*tail_pending);
-    assert_eq!(frame.pages.len(), 4);
+    assert_eq!(frame.page_count, 4);
     assert!(metrics.reused_prefix);
     assert!(metrics.replay_rung > 0);
     assert!(metrics.replay_commands.get() > 0);
@@ -1740,7 +1938,6 @@ fn resident_processor_publishes_engine_output_as_svg_frame() {
         assert_eq!(frame.phase, phase);
         assert_eq!(*tail_pending, pending);
         assert!(frame.changed.is_empty());
-        assert!(frame.pages_svg.is_empty());
     }
     processor.shutdown().unwrap();
 }

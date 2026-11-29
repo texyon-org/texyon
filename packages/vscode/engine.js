@@ -4,7 +4,7 @@ const cp = require("child_process");
 const { decode, encode } = require("@msgpack/msgpack");
 
 /** The session protocol this client speaks, checked by the server at startup. */
-const PROTOCOL_VERSION = 2;
+const PROTOCOL_VERSION = 3;
 
 /** Refused before buffering, so a corrupt length cannot exhaust memory. */
 const MAX_FRAME_BYTES = 256 * 1024 * 1024;

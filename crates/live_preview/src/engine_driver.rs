@@ -1,4 +1,5 @@
 use std::{
+    cell::Ref,
     collections::{BTreeMap, HashSet},
     fmt,
     hash::{DefaultHasher, Hash, Hasher},
@@ -17,11 +18,13 @@ use texyon_io_base::format_cache::FormatCache;
 use texyon_io_base::{
     IoProvider, MemoryIo, filesystem::FilesystemIo, stack::IoStack, testing::SingleInputFileIo,
 };
+use texyon_preview_protocol::session::{Diagnostic, ListPatch};
 use texyon_status_base::{NoopStatusBackend, StatusBackend};
 
 use super::AcceptedSourceSnapshot;
 #[cfg(feature = "native")]
 use super::FrozenBundle;
+use super::diagnostics::DocumentDiagnostics;
 
 /// Host-specific I/O for the resident engine and the engines it hands work to.
 pub trait EngineSupport {
@@ -191,6 +194,8 @@ pub struct ResidentXeTeX {
     output: MemoryIo,
     /// What the whole document reported, kept in step with the transcript.
     diagnostics: Vec<EngineDiagnostic>,
+    /// The same as the editor shows them.
+    document_diagnostics: DocumentDiagnostics,
 }
 
 impl ResidentXeTeX {
@@ -204,6 +209,7 @@ impl ResidentXeTeX {
             output_name: None,
             output: MemoryIo::new(true),
             diagnostics: Vec::new(),
+            document_diagnostics: DocumentDiagnostics::default(),
         }
     }
 
@@ -290,6 +296,13 @@ impl ResidentXeTeX {
             None => self.diagnostics.clear(),
         }
         self.diagnostics.extend_from_slice(&frame.diagnostics);
+        self.document_diagnostics
+            .resume(frame.diagnostics_resumed_at, &frame.diagnostics);
+    }
+
+    /// The editor's diagnostics as a patch against the last one taken.
+    pub fn take_diagnostics_patch(&mut self) -> ListPatch<Diagnostic> {
+        self.document_diagnostics.take_patch()
     }
 
     fn captured_xdv(
@@ -313,12 +326,11 @@ impl ResidentXeTeX {
     }
 
     /// A file an engine operation wrote this session, such as the transcript.
-    pub fn written_file(&self, name: &str) -> Option<Vec<u8>> {
-        self.output
-            .files
-            .borrow()
-            .get(name)
-            .map(|file| file.data.clone())
+    pub fn written_file(&self, name: &str) -> Option<Ref<'_, [u8]>> {
+        Ref::filter_map(self.output.files.borrow(), |files| {
+            files.get(name).map(|file| file.data.as_slice())
+        })
+        .ok()
     }
 
     /// A hash of every file engine operations wrote, except `skip`, to tell

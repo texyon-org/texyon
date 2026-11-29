@@ -35,15 +35,14 @@ interface RawCompileReport {
   rasters: RawRaster[];
   changed: number[];
   removed: number[];
-  pageSizes: [number, number][];
-  pageOverlays: PageOverlay[];
+  pageInfo: PageInfo[];
   pageCount: number;
-  log: string;
+  log: ListPatch<string>;
   outcome: CompileResult["outcome"];
   aborted?: string;
   tailPending: boolean;
   messages: string[];
-  diagnostics: Diagnostic[];
+  diagnostics: ListPatch<Diagnostic>;
   checkpointRungs: number;
   checkpointBytes: number;
   reusedPrefix: boolean;
@@ -219,12 +218,55 @@ function wallClock(): number {
   return Math.floor(now.getTime() / 1000) - now.getTimezoneOffset() * 60;
 }
 
+/** A list as the session last sent it, cut after `keep` items with `append` following. */
+interface ListPatch<T> {
+  keep: number;
+  append: T[];
+}
+
+/** One page's size and overlay, sent when either changed. */
+interface PageInfo {
+  index: number;
+  size: [number, number];
+  overlay: PageOverlay;
+}
+
+/** What the session has sent so far, with each report's patches applied. */
+interface Sent {
+  pageSizes: [number, number][];
+  pageOverlays: PageOverlay[];
+  logLines: string[];
+  diagnostics: Diagnostic[];
+}
+
+const nothingSent = (): Sent => ({ pageSizes: [], pageOverlays: [], logLines: [], diagnostics: [] });
+let sent = nothingSent();
+
+function patched<T>(list: T[], patch: ListPatch<T>): T[] {
+  if (patch.keep > list.length) throw new Error(`a patch keeps ${patch.keep} of ${list.length} items`);
+  return list.slice(0, patch.keep).concat(patch.append);
+}
+
+function absorb(report: RawCompileReport): void {
+  sent.logLines = patched(sent.logLines, report.log);
+  sent.diagnostics = patched(sent.diagnostics, report.diagnostics);
+  // An unpublished report's page fields mean "keep what you have".
+  if (!report.published) return;
+  sent.pageSizes.length = Math.min(sent.pageSizes.length, report.pageCount);
+  sent.pageOverlays.length = Math.min(sent.pageOverlays.length, report.pageCount);
+  for (const { index, size, overlay } of report.pageInfo) {
+    sent.pageSizes[index] = size;
+    sent.pageOverlays[index] = overlay;
+  }
+}
+
 function openSession(): void {
   const { primary, raster } = options!;
   const opened = call({ op: "open", format, primary, raster, buildDate: wallClock() });
   if (opened.status === "error") throw new Error(opened.message);
   restartPending = false;
   compiledSinceOpen = false;
+  sent = nothingSent();
 }
 
 async function init(opts: WorkerOptions): Promise<void> {
@@ -328,6 +370,7 @@ async function takeRasters(raw: RawRaster[], scale: number): Promise<PageRaster[
 }
 
 function collect(report: RawCompileReport, elapsedMs: number, rasters: PageRaster[]): CompileResult {
+  absorb(report);
   const pages = report.pages.map(({ index, ptr, len }) => ({
     index,
     svg: decoder.decode(wasm().take({ ptr, len })),
@@ -338,16 +381,16 @@ function collect(report: RawCompileReport, elapsedMs: number, rasters: PageRaste
     rasters,
     changed: report.changed,
     removed: report.removed,
-    pageSizes: report.pageSizes,
-    pageOverlays: report.pageOverlays,
+    pageSizes: sent.pageSizes,
+    pageOverlays: sent.pageOverlays,
     pageCount: report.pageCount,
-    log: report.log,
+    log: sent.logLines.join("\n"),
     outcome: report.outcome,
     aborted: report.aborted,
     provisional: missedAwaitingIndex,
     tailPending: report.tailPending,
     messages: report.messages,
-    diagnostics: report.diagnostics,
+    diagnostics: sent.diagnostics,
     stats: {
       elapsedMs,
       texMs: report.texMs,

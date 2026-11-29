@@ -5,11 +5,57 @@
 //! LaTeX-style label (`Package hyperref Warning:`) marks it as a warning.
 
 pub use texyon_engine_xetex::{Diagnostic as EngineDiagnostic, DiagnosticKind};
+use texyon_preview_protocol::session::ListPatch;
 pub use texyon_preview_protocol::session::{Diagnostic, Severity};
 
 /// The editor's diagnostics for what the engine reported, in order.
 pub fn from_engine(reported: &[EngineDiagnostic]) -> Vec<Diagnostic> {
     reported.iter().filter_map(convert).collect()
+}
+
+/// The editor's diagnostics for the whole document, kept in step with the
+/// engine's across resumed operations.
+#[derive(Debug, Default)]
+pub(crate) struct DocumentDiagnostics {
+    list: Vec<Diagnostic>,
+    /// For each of `list`, the index of the engine diagnostic it came from.
+    origins: Vec<usize>,
+    /// Everything before this index is as the last patch left it.
+    unchanged_before: usize,
+}
+
+impl DocumentDiagnostics {
+    /// Follow one operation, which kept the first `resumed_at` engine
+    /// diagnostics and then reported `reported`.
+    pub(crate) fn resume(&mut self, resumed_at: Option<usize>, reported: &[EngineDiagnostic]) {
+        let kept = resumed_at.unwrap_or(0);
+        let cut = self.origins.partition_point(|&origin| origin < kept);
+        let replaced = self.list.split_off(cut);
+        self.origins.truncate(cut);
+        for (offset, engine) in reported.iter().enumerate() {
+            if let Some(diagnostic) = convert(engine) {
+                self.list.push(diagnostic);
+                self.origins.push(kept + offset);
+            }
+        }
+        // A replayed stretch usually reports what it reported before.
+        let same = replaced
+            .iter()
+            .zip(&self.list[cut..])
+            .take_while(|(was, is)| was == is)
+            .count();
+        self.unchanged_before = self.unchanged_before.min(cut + same);
+    }
+
+    /// The diagnostics as a patch against the last patch taken.
+    pub(crate) fn take_patch(&mut self) -> ListPatch<Diagnostic> {
+        let keep = self.unchanged_before.min(self.list.len());
+        self.unchanged_before = self.list.len();
+        ListPatch {
+            keep,
+            append: self.list[keep..].to_vec(),
+        }
+    }
 }
 
 fn convert(reported: &EngineDiagnostic) -> Option<Diagnostic> {
@@ -163,6 +209,55 @@ mod tests {
 
     fn written(message: &str) -> Option<Diagnostic> {
         convert(&engine(DiagnosticKind::Written, message))
+    }
+
+    fn warning(message: &str) -> EngineDiagnostic {
+        engine(DiagnosticKind::Warning, message)
+    }
+
+    fn messages(patch: &ListPatch<Diagnostic>) -> (usize, Vec<&str>) {
+        let append = patch.append.iter().map(|found| found.message.as_str());
+        (patch.keep, append.collect())
+    }
+
+    #[test]
+    fn a_resumed_operation_patches_from_where_it_differs() {
+        let mut document = DocumentDiagnostics::default();
+        document.resume(None, &[warning("a"), warning("b"), warning("c")]);
+        assert_eq!(messages(&document.take_patch()), (0, vec!["a", "b", "c"]));
+
+        document.resume(Some(1), &[warning("b"), warning("C"), warning("d")]);
+        assert_eq!(messages(&document.take_patch()), (2, vec!["C", "d"]));
+
+        document.resume(Some(2), &[warning("C"), warning("d")]);
+        assert_eq!(messages(&document.take_patch()), (4, vec![]));
+
+        document.resume(Some(1), &[]);
+        assert_eq!(messages(&document.take_patch()), (1, vec![]));
+    }
+
+    #[test]
+    fn operations_between_patches_patch_from_the_earliest_difference() {
+        let mut document = DocumentDiagnostics::default();
+        document.resume(None, &[warning("a"), warning("b"), warning("c")]);
+        document.take_patch();
+        document.resume(Some(1), &[warning("B"), warning("c")]);
+        document.resume(Some(2), &[warning("c"), warning("d")]);
+        assert_eq!(messages(&document.take_patch()), (1, vec!["B", "c", "d"]));
+    }
+
+    #[test]
+    fn a_resume_point_counts_diagnostics_the_editor_drops() {
+        let mut document = DocumentDiagnostics::default();
+        let dropped = engine(DiagnosticKind::Written, "plain text the document wrote");
+        assert_eq!(convert(&dropped), None);
+        document.resume(None, &[warning("a"), dropped.clone(), warning("b")]);
+        document.take_patch();
+
+        document.resume(Some(2), &[warning("B")]);
+        assert_eq!(messages(&document.take_patch()), (1, vec!["B"]));
+        document.resume(Some(1), &[dropped, warning("B")]);
+        assert_eq!(messages(&document.take_patch()), (2, vec![]));
     }
 
     #[test]

@@ -44,12 +44,14 @@ function scaleFor(page) {
   return (slotWidth() * window.devicePixelRatio) / width;
 }
 
+function place(page, width = slotWidth()) {
+  page.slot.style.width = `${width}px`;
+  page.slot.style.height = `${(width * page.size[1]) / page.size[0]}px`;
+}
+
 function layout() {
   const width = slotWidth();
-  for (const page of pages) {
-    page.slot.style.width = `${width}px`;
-    page.slot.style.height = `${(width * page.size[1]) / page.size[0]}px`;
-  }
+  for (const page of pages) place(page, width);
 }
 
 /** Where the viewport is, as a page and a fraction into it, so it survives relayout. */
@@ -78,26 +80,39 @@ function remember() {
   vscode.setState({ zoom, position: position() });
 }
 
-function setPages(sizes, overlays) {
-  const at = position();
-  emptyElement.hidden = sizes.length > 0;
-  while (pages.length < sizes.length) {
+/** Apply a page patch: `count` pages, with `infos` holding the sizes and overlays that changed. */
+function setPages(count, infos) {
+  const resized = count !== pages.length ||
+    infos.some((info) => pages[info.index] && !sameSize(pages[info.index].size, info.size));
+  const at = resized ? position() : null;
+  emptyElement.hidden = count > 0;
+  while (pages.length < count) {
     const slot = document.createElement("section");
     slot.className = "page";
     slot.dataset.pageIndex = String(pages.length);
     const canvas = document.createElement("canvas");
     slot.appendChild(canvas);
     pagesElement.appendChild(slot);
-    pages.push({ slot, canvas, size: DEFAULT_SIZE_BP, overlay: null, scale: 0, stale: true });
+    const page = { slot, canvas, size: DEFAULT_SIZE_BP, overlay: null, scale: 0, stale: true };
+    pages.push(page);
+    place(page);
   }
-  while (pages.length > sizes.length) pages.pop().slot.remove();
-  pages.forEach((page, index) => {
-    page.size = sizes[index];
-    page.overlay = overlays[index] || null;
-  });
-  layout();
+  while (pages.length > count) pages.pop().slot.remove();
+  for (const info of infos) {
+    const page = pages[info.index];
+    if (!page) continue;
+    page.overlay = info.overlay;
+    if (sameSize(page.size, info.size)) continue;
+    page.size = info.size;
+    place(page);
+  }
+  if (!resized) return;
   if (restoreTo && restore(restoreTo)) restoreTo = null;
   else restore(at);
+}
+
+function sameSize(a, b) {
+  return a[0] === b[0] && a[1] === b[1];
 }
 
 /**
@@ -177,8 +192,7 @@ function showCounter() {
 }
 
 function compiled(report, scale) {
-  if (!report.published) return;
-  setPages(report.pageSizes, report.pageOverlays);
+  setPages(report.pageCount, report.pageInfo);
   for (const index of report.changed) if (pages[index]) pages[index].stale = true;
   for (const raster of report.rasters) draw(raster.index, raster.data, scale, raster.region);
   bannerElement.hidden = true;

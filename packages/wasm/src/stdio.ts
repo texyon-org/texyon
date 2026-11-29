@@ -72,7 +72,7 @@ const engine = await Engine.start(
   {
     readFile: (name) => (name in packFiles ? readOptional(join(packDir, "files", name)) : readProjectFile(name)),
     readSource: (path) => fromProject(path)?.toString(),
-    // Every report carries the TeX diagnostics, so only the module's own output is shown.
+    // Reports carry the TeX diagnostics, so only the module's own output is shown.
     log: () => {},
     output: (_stream, text) => writeSync(STDERR, text),
   },
