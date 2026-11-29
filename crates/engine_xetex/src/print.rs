@@ -11,7 +11,6 @@ use crate::base::mode::ModeName;
 use crate::base::params::{DimenPar, GluePar, IntPar};
 use crate::base::token::{TokCursor, TokenList};
 use crate::base::units::{FontId, GlueOrder, MemPtr, Scaled, StrNumber};
-use crate::ffi::bridge::output_putc;
 use crate::fonts::{AAT_FONT_FLAG, OTGR_FONT_FLAG};
 use crate::memory::glue_store::GlueSpecId;
 use crate::memory::node::{
@@ -321,7 +320,7 @@ pub(crate) fn print_ln(st: &mut EngineState) {
         sel @ (Selector::TermOnly | Selector::LogOnly | Selector::TermAndLog) => {
             warn_char(st, i32::from(b'\n'));
             if sel != Selector::LogOnly {
-                output_putc(st.shipout.rust_stdout, b'\n');
+                st.io.terminal_putc(b'\n');
             }
             if sel != Selector::TermOnly {
                 log_putc(st, b'\n');
@@ -348,7 +347,7 @@ pub(crate) fn print_raw_char(st: &mut EngineState, s: impl Into<i32>, incr_offse
             let to_log = sel != Selector::TermOnly;
             warn_char(st, s);
             if to_term {
-                output_putc(st.shipout.rust_stdout, s as u8);
+                st.io.terminal_putc(s as u8);
             }
             if to_log {
                 log_putc(st, s as u8);
@@ -362,7 +361,7 @@ pub(crate) fn print_raw_char(st: &mut EngineState, s: impl Into<i32>, incr_offse
                 }
             }
             if to_term && st.shipout.term_offset == st.config.max_print_line {
-                output_putc(st.shipout.rust_stdout, b'\n');
+                st.io.terminal_putc(b'\n');
                 st.shipout.term_offset = 0;
             }
             if to_log && st.shipout.file_offset == st.config.max_print_line {

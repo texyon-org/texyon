@@ -7,9 +7,9 @@ use libc::{c_char, c_double, c_int, c_uint};
 use crate::base::codes::code_enum;
 use crate::base::consts::INVALID_HANDLE;
 use crate::base::units::Scaled;
-use crate::ffi::bridge::{FileFormat, input_open, with_c_io};
 use crate::ffi::teckit_icu::with_c_str;
-use crate::files::io::{input_close, last_found_name, scan_file_name};
+use crate::files::engine_io::{EngineIo, FileFormat};
+use crate::files::io::{last_found_name, scan_file_name};
 use crate::fonts::ext::{d2fix, fix2d};
 use crate::memory::node::{PicNode, WhatsitSubtype};
 use crate::print::errors::{Abort, error};
@@ -120,6 +120,7 @@ impl PageboxType {
 }
 
 fn pdf_get_rect(
+    io: &mut EngineIo<'_>,
     filename: &[u8],
     handle: usize,
     page_num: c_int,
@@ -128,7 +129,7 @@ fn pdf_get_rect(
     let mut bbox = PdfRect::default();
     let mut rotate: c_int = 0;
     let status = with_c_str(filename, |filename| {
-        with_c_io(|| {
+        io.with_c_io(|| {
             // SAFETY: `filename` is NUL-terminated, `handle` is an open input and
             // the box and rotation are valid out-parameters.
             unsafe {
@@ -160,10 +161,10 @@ fn pdf_get_rect(
     })
 }
 
-fn get_image_size_in_inches(handle: usize) -> Result<(f64, f64), c_int> {
+fn get_image_size_in_inches(io: &mut EngineIo<'_>, handle: usize) -> Result<(f64, f64), c_int> {
     let (mut width_pix, mut height_pix) = (0, 0);
     let (mut xdensity, mut ydensity) = (0.0, 0.0);
-    let err = with_c_io(|| {
+    let err = io.with_c_io(|| {
         // SAFETY: `handle` is an open input and the sizes are valid out-parameters.
         unsafe {
             tt_pic_probe_image_box(
@@ -185,23 +186,24 @@ fn get_image_size_in_inches(handle: usize) -> Result<(f64, f64), c_int> {
 }
 
 fn find_pic_file(
+    io: &mut EngineIo<'_>,
     path: &[u8],
     pdf_box: Option<PageboxType>,
     page: c_int,
 ) -> Result<(c_int, RealRect, Vec<u8>), Abort> {
-    let handle = input_open(path, FileFormat::Pict, false);
+    let handle = io.input_open(path, FileFormat::Pict, false);
     if handle == INVALID_HANDLE {
         return Ok((1, RealRect::default(), path.to_vec()));
     }
-    let found = last_found_name(path);
+    let found = last_found_name(io, path);
 
     let (err, bounds) = match pdf_box {
-        Some(pdf_box) => match pdf_get_rect(path, handle, page, pdf_box) {
+        Some(pdf_box) => match pdf_get_rect(io, path, handle, page, pdf_box) {
             Some(bounds) => (0, bounds),
             None => (-1, RealRect::default()),
         },
         None => {
-            let (err, (wd, ht)) = match get_image_size_in_inches(handle) {
+            let (err, (wd, ht)) = match get_image_size_in_inches(io, handle) {
                 Ok(size) => (0, size),
                 Err(e) => (e, (-1.0, -1.0)),
             };
@@ -213,7 +215,7 @@ fn find_pic_file(
             (err, bounds)
         }
     };
-    if input_close(handle) {
+    if io.input_close(handle) {
         return Err(Abort::InputClose);
     }
     Ok((err, bounds, found))
@@ -353,7 +355,8 @@ pub(crate) fn load_picture(st: &mut EngineState, is_pdf: bool) -> Result<(), Abo
         pdf_box_type = Some(pdf_box);
     }
 
-    let (result, bounds, pic_path) = find_pic_file(&file.path(&st.strings), pdf_box_type, page)?;
+    let (result, bounds, pic_path) =
+        find_pic_file(&mut st.io, &file.path(&st.strings), pdf_box_type, page)?;
 
     let (x, y, wd, ht) = (bounds.x, bounds.y, bounds.wd, bounds.ht);
     let mut placement = Placement {
@@ -467,8 +470,11 @@ pub(crate) fn load_picture(st: &mut EngineState, is_pdf: bool) -> Result<(), Abo
     Ok(())
 }
 
-pub(crate) fn count_pdf_file_pages_named(name: &[u8]) -> Result<c_int, Abort> {
-    let handle = input_open(name, FileFormat::Pict, false);
+pub(crate) fn count_pdf_file_pages_named(
+    io: &mut EngineIo<'_>,
+    name: &[u8],
+) -> Result<c_int, Abort> {
+    let handle = io.input_open(name, FileFormat::Pict, false);
     if handle == INVALID_HANDLE {
         return Ok(0);
     }
@@ -476,12 +482,12 @@ pub(crate) fn count_pdf_file_pages_named(name: &[u8]) -> Result<c_int, Abort> {
     let status = with_c_str(name, |name| {
         // SAFETY: `name` is NUL-terminated, `handle` is an open input and
         // `pages` is a valid out-parameter.
-        with_c_io(|| unsafe { tt_pic_probe_pdf_page_count(name, handle, &mut pages) })
+        io.with_c_io(|| unsafe { tt_pic_probe_pdf_page_count(name, handle, &mut pages) })
     });
     if status != PIC_PROBE_OK {
         pages = 0;
     }
-    if input_close(handle) {
+    if io.input_close(handle) {
         return Err(Abort::InputClose);
     }
     Ok(pages)

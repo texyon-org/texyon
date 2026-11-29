@@ -10,7 +10,6 @@ use crate::base::mode::Mode;
 use crate::base::params::{IntPar, TokPar};
 use crate::base::token::{Build, TokCursor, Token, TokenKind, TokenList};
 use crate::base::units::BufPos;
-use crate::ffi::bridge::output_flush;
 use crate::files::io::{FileSlot, input_slot_line};
 use crate::memory::mem::MemState;
 use crate::memory::node::{AlignRecord, NodePtr};
@@ -512,7 +511,7 @@ fn get_next_slow(st: &mut EngineState) -> Result<(), Abort> {
                         if st.input.cur_input.name.shows_parens() {
                             print_char(st, b')');
                             st.input.open_parens -= 1;
-                            output_flush(st.shipout.rust_stdout);
+                            st.io.terminal_flush();
                         }
                         st.input.force_eof = false;
                         end_file_reading(st)?;

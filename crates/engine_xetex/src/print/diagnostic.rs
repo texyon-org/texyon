@@ -4,8 +4,7 @@
 use std::mem;
 
 use crate::base::units::StrNumber;
-use crate::ffi::bridge;
-use crate::ffi::bridge::{diag_append, diag_finish};
+use crate::files::engine_io::{self, diag_append};
 use crate::state::{EngineExecutionMode, EngineState};
 
 /// What a diagnostic reports.
@@ -164,13 +163,13 @@ pub(crate) fn emit_fatal(st: &mut EngineState, diagnostic: Diagnostic) {
 
 fn emit_with_cli_text(st: &mut EngineState, diagnostic: Diagnostic, cli: String) {
     let bridged = match diagnostic.kind {
-        DiagnosticKind::Fatal | DiagnosticKind::Error => Some(bridge::Diagnostic::error()),
-        DiagnosticKind::Warning => Some(bridge::Diagnostic::warning()),
+        DiagnosticKind::Fatal | DiagnosticKind::Error => Some(engine_io::Diagnostic::error()),
+        DiagnosticKind::Warning => Some(engine_io::Diagnostic::warning()),
         DiagnosticKind::Written => None,
     };
     if let Some(mut bridged) = bridged {
         diag_append(&mut bridged, &cli);
-        diag_finish(bridged);
+        st.io.diag_finish(bridged);
     }
     st.shipout.diagnostics_issued += 1;
     if st.config.execution_mode == EngineExecutionMode::Resident {

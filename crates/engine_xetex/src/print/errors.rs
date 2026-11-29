@@ -13,7 +13,7 @@ use crate::base::params::{IntPar, TokPar};
 use crate::base::token::TokenList;
 use crate::base::units::{BufPos, FontId, StrNumber};
 use crate::engine::cleanup;
-use crate::ffi::bridge::{output_flush, set_error_message};
+use crate::files::engine_io::set_error_message;
 use crate::files::io::{FileName, close_files_and_terminate, open_log_file};
 use crate::memory::node::link_of;
 use crate::scanning::input::{TokenType, back_input};
@@ -66,7 +66,7 @@ fn post_error_message(st: &mut EngineState, need_to_print_it: bool) {
     st.errors.history = HISTORY_FATAL_ERROR;
     let _ = close_files_and_terminate(st);
     cleanup(st);
-    output_flush(st.shipout.rust_stdout);
+    st.io.terminal_flush();
 }
 
 /// TeX's `error`, after the message is printed: the context, the help, and

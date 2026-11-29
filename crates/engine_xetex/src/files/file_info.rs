@@ -2,29 +2,26 @@
 
 use crate::base::consts::INVALID_HANDLE;
 use crate::base::units::StrNumber;
-use crate::ffi::bridge::{
-    FileFormat, get_file_md5, input_get_mtime, input_get_size, input_open, input_read,
-};
 use crate::ffi::clock::{make_pdf_time, nul_terminated};
-use crate::files::io::{input_close, input_seek};
+use crate::files::engine_io::{EngineIo, FileFormat};
 use crate::print::errors::Abort;
 use crate::tables::string_pool::StringsState;
 
 const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
 
 impl StringsState {
-    fn open_tex_file(&self, s: StrNumber) -> usize {
-        input_open(&self.texstring_bytes(s), FileFormat::Tex, false)
+    fn open_tex_file(&self, io: &mut EngineIo<'_>, s: StrNumber) -> usize {
+        io.input_open(&self.texstring_bytes(s), FileFormat::Tex, false)
     }
 
-    pub(crate) fn file_size(&mut self, s: StrNumber) -> Result<(), Abort> {
-        let handle = self.open_tex_file(s);
+    pub(crate) fn file_size(&mut self, io: &mut EngineIo<'_>, s: StrNumber) -> Result<(), Abort> {
+        let handle = self.open_tex_file(io, s);
         if handle == INVALID_HANDLE {
             return Ok(());
         }
 
-        let file_len = input_get_size(handle);
-        if input_close(handle) {
+        let file_len = io.input_get_size(handle);
+        if io.input_close(handle) {
             return Err(Abort::InputClose);
         }
 
@@ -34,6 +31,7 @@ impl StringsState {
 
     pub(crate) fn file_dump(
         &mut self,
+        io: &mut EngineIo<'_>,
         s: StrNumber,
         offset: libc::c_int,
         length: libc::c_int,
@@ -48,18 +46,18 @@ impl StringsState {
         }
 
         let mut buffer = vec![0u8; length as usize + 1];
-        let handle = self.open_tex_file(s);
+        let handle = self.open_tex_file(io, s);
         if handle == INVALID_HANDLE {
             return Ok(());
         }
 
-        input_seek(handle, offset as u64);
-        let actual = if input_read(handle, &mut buffer[..length as usize]) {
+        io.input_seek(handle, offset as u64);
+        let actual = if io.input_read(handle, &mut buffer[..length as usize]) {
             length as usize
         } else {
             0
         };
-        if input_close(handle) {
+        if io.input_close(handle) {
             return Err(Abort::InputClose);
         }
 
@@ -67,14 +65,18 @@ impl StringsState {
         Ok(())
     }
 
-    pub(crate) fn file_mod_date(&mut self, s: StrNumber) -> Result<(), Abort> {
-        let handle = self.open_tex_file(s);
+    pub(crate) fn file_mod_date(
+        &mut self,
+        io: &mut EngineIo<'_>,
+        s: StrNumber,
+    ) -> Result<(), Abort> {
+        let handle = self.open_tex_file(io, s);
         if handle == INVALID_HANDLE {
             return Ok(());
         }
 
-        let mtime = input_get_mtime(handle);
-        if input_close(handle) {
+        let mtime = io.input_get_mtime(handle);
+        if io.input_close(handle) {
             return Err(Abort::InputClose);
         }
 
@@ -85,10 +87,10 @@ impl StringsState {
     }
 
     /// Appends the hex MD5 of file (or string) `s` to the pool.
-    pub(crate) fn md5_sum(&mut self, s: StrNumber, file: bool) {
+    pub(crate) fn md5_sum(&mut self, io: &mut EngineIo<'_>, s: StrNumber, file: bool) {
         let xname = self.texstring_bytes(s);
         let digest = if file {
-            get_file_md5(&xname)
+            io.get_file_md5(&xname)
         } else {
             Some(texyon_bridge_core::data_md5(&xname))
         };

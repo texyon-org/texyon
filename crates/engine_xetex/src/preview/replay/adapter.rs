@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::source::{ResolvedSource, SourceIdentity, SourcePath, SourceSnapshot};
-use crate::ffi::bridge::FileFormat;
+use crate::files::engine_io::FileFormat;
 
 const MEM_TAG: usize = 1usize << (usize::BITS - 1);
 const INDEX_MASK: usize = !MEM_TAG;

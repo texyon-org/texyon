@@ -13,6 +13,7 @@ use std::time::SystemTime;
 use texyon_bridge_core::{CoreBridgeLauncher, EngineAbortedError};
 use texyon_errors::prelude::*;
 
+use crate::files::engine_io::EngineIo;
 use crate::state::ConfigState;
 
 mod base;
@@ -153,9 +154,9 @@ impl TexEngine {
             ..ConfigState::default()
         };
 
-        launcher.with_global_lock(|state| {
+        launcher.with_host_locked(|host| {
             let r = run_engine(
-                state,
+                EngineIo::new(host),
                 config,
                 format_file_name,
                 input_file_name,

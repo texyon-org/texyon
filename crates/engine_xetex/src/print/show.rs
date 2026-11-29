@@ -22,7 +22,6 @@ use crate::base::units::{NodeType, Scaled};
 use crate::build::main_control::BoxContext;
 use crate::build::packaging::PackSpec;
 use crate::build::pagebuilder::PageContents;
-use crate::ffi::bridge::output_flush;
 use crate::memory::mem::{CONTRIB_HEAD, PAGE_HEAD, PAGE_INS_HEAD};
 use crate::memory::node::{AnyNode, NodePtr, PageInsNode};
 use crate::scanning::input::{InputName, TOKEN_LIST, TokenType, level_start};
@@ -205,7 +204,7 @@ pub(crate) fn issue_message(st: &mut EngineState, err: bool) -> Result<(), Abort
         begin_capture(st, DiagnosticKind::Written);
         print(st, s);
         end_capture(st);
-        output_flush(st.shipout.rust_stdout);
+        st.io.terminal_flush();
     } else {
         let help: &[&'static str] = if !st.eqtb.tok_par(TokPar::ErrHelp).is_null() {
             &[]

@@ -10,14 +10,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 use std::{mem, panic};
 
-use texyon_bridge_core::{CoreBridgeLauncher, CoreBridgeState};
+use texyon_bridge_core::{BridgeHost, engine_lock};
 use texyon_errors::prelude::*;
 
 use crate::engine::{
     InitOutcome, cleanup, initialize_engine, release_operation_inputs, resume_resident_document,
     run_resident_document,
 };
-use crate::ffi::bridge::{enter, output_open_stdout};
+use crate::files::engine_io::EngineIo;
 use crate::files::io::close_files_and_terminate;
 use crate::preview::checkpoint::{
     BudgetError, CheckpointLadder, EngineBundle, LadderBudget, RungAdmission, StringWatermark,
@@ -341,7 +341,7 @@ pub struct EngineFrame {
 /// dropping the session so that those native resources are released.
 pub struct IncrementalXeTeXSession {
     config: EnginePreviewConfig,
-    state: Box<EngineState>,
+    state: Box<EngineState<'static>>,
     ladder: Option<CheckpointLadder<EngineBundle>>,
     strings_base: Option<StringWatermark>,
     last_sources: Option<SourceSnapshot>,
@@ -359,7 +359,7 @@ pub struct IncrementalXeTeXSession {
 impl IncrementalXeTeXSession {
     /// Create an unopened resident session. Format I/O is deferred until
     /// [`open`](Self::open), where it runs under the process-global lock.
-    pub fn new(config: EnginePreviewConfig) -> Result<Self> {
+    pub fn new(config: EnginePreviewConfig, host: BridgeHost<'static>) -> Result<Self> {
         if let Some(pos) = config.format_file_name.find('\0') {
             bail!("nul byte found in provided data at position: {pos}");
         }
@@ -368,7 +368,7 @@ impl IncrementalXeTeXSession {
         }
         Ok(Self {
             config,
-            state: Box::new(EngineState::default()),
+            state: Box::new(EngineState::new(EngineIo::new(host))),
             ladder: None,
             strings_base: None,
             last_sources: None,
@@ -383,11 +383,7 @@ impl IncrementalXeTeXSession {
     }
 
     /// Initialize the format and compile the first immutable source snapshot.
-    pub fn open(
-        &mut self,
-        launcher: &mut CoreBridgeLauncher,
-        sources: SourceSnapshot,
-    ) -> Result<EngineFrame> {
+    pub fn open(&mut self, sources: SourceSnapshot) -> Result<EngineFrame> {
         if self.dead {
             bail!("resident XeTeX session is dead");
         }
@@ -423,56 +419,47 @@ impl IncrementalXeTeXSession {
         let revision = sources.revision();
         let accepted_sources = sources.clone();
         let mut checkpoint_activity = CheckpointActivity::default();
-        let result = launcher.with_global_lock(|api| {
-            Ok(catch_operation(api, state, |state| {
-                configure(state, &config);
-                let fence_sources = sources.clone();
-                let _sources = install(sources, written);
-                match initialize_engine(state, &format, build_date) {
-                    InitOutcome::Ready => {}
-                    InitOutcome::Terminate(history) => {
-                        return OperationResult::Terminal(history);
-                    }
+        let result = catch_operation(state, |state| {
+            configure(state, &config);
+            let fence_sources = sources.clone();
+            let _sources = install(sources, written);
+            match initialize_engine(state, &format, build_date) {
+                InitOutcome::Ready => {}
+                InitOutcome::Terminate(history) => {
+                    return OperationResult::Terminal(history);
                 }
-                state.config.execution_mode = EngineExecutionMode::Resident;
-                state.arm();
-                let base = StringWatermark::capture(state);
-                let mut new_ladder =
-                    match CheckpointLadder::from_engine_with_budget(state, base, budget) {
-                        Ok(ladder) => ladder,
-                        Err(error) => return OperationResult::Budget(error),
-                    };
-                if verify {
-                    new_ladder.enable_verification(state);
-                }
-                *strings_base = Some(base);
-                run_document(
-                    state,
-                    ladder.insert(new_ladder),
-                    DocumentRun {
-                        input: &input,
-                        snapshot: &fence_sources,
-                        splice: None,
-                        recovery_rung_clock: None,
-                        fences: FencePlan {
-                            strings_base: base,
-                            budget,
-                            pending_fences: Vec::new(),
-                            horizon_last: None,
-                            horizon_deadline: None,
-                        },
-                    },
-                    &mut checkpoint_activity,
-                )
-            }))
-        });
-        let result = match result {
-            Ok(result) => result,
-            Err(error) => {
-                self.release_global_lease();
-                return Err(error);
             }
-        };
+            state.config.execution_mode = EngineExecutionMode::Resident;
+            state.arm();
+            let base = StringWatermark::capture(state);
+            let mut new_ladder =
+                match CheckpointLadder::from_engine_with_budget(state, base, budget) {
+                    Ok(ladder) => ladder,
+                    Err(error) => return OperationResult::Budget(error),
+                };
+            if verify {
+                new_ladder.enable_verification(state);
+            }
+            *strings_base = Some(base);
+            run_document(
+                state,
+                ladder.insert(new_ladder),
+                DocumentRun {
+                    input: &input,
+                    snapshot: &fence_sources,
+                    splice: None,
+                    recovery_rung_clock: None,
+                    fences: FencePlan {
+                        strings_base: base,
+                        budget,
+                        pending_fences: Vec::new(),
+                        horizon_last: None,
+                        horizon_deadline: None,
+                    },
+                },
+                &mut checkpoint_activity,
+            )
+        });
         self.opened = self.ladder.is_some();
         self.last_sources = Some(accepted_sources);
         self.finish_operation(result, revision, 0, 0, checkpoint_activity)
@@ -483,7 +470,6 @@ impl IncrementalXeTeXSession {
     /// and retain an exact command fence for [`continue_tail`](Self::continue_tail).
     pub fn edit(
         &mut self,
-        launcher: &mut CoreBridgeLauncher,
         sources: SourceSnapshot,
         viewport: Option<PageRange>,
     ) -> Result<EngineFrame> {
@@ -519,50 +505,48 @@ impl IncrementalXeTeXSession {
         let replay_rung = selection.as_ref().map_or(0, |(target, _)| *target);
         let replay_clock = ladder.rung_clock(replay_rung).unwrap_or(0);
         let mut checkpoint_activity = CheckpointActivity::default();
-        let result = launcher.with_global_lock(|api| {
-            Ok(catch_operation(api, state, |state| {
-                let fence_sources = sources.clone();
-                let _sources = install(sources, written);
-                let splice = if let Some((target, fence)) = selection {
-                    release_operation_inputs(state);
-                    ladder.rewind_engine(state, target);
-                    assert!(
-                        fence.restore_inputs(state),
-                        "eligible replay fence failed input reconstruction"
-                    );
-                    Some(Splice {
-                        at: fence.splice_at(),
-                        resume_pending_command: fence.resume_pending_command(),
-                    })
-                } else {
-                    ladder.rewind_engine(state, 0);
-                    None
-                };
-                let first_shipped = state.shipout.total_pages.max(0) as usize;
-                let horizon_last = viewport.map(|range| range.last.max(first_shipped));
-                ladder.clear_protections();
-                configure(state, &config);
-                state.shipout.rust_stdout = output_open_stdout();
-                run_document(
-                    state,
-                    ladder,
-                    DocumentRun {
-                        input: &input,
-                        snapshot: &fence_sources,
-                        splice,
-                        recovery_rung_clock: Some(replay_clock),
-                        fences: FencePlan {
-                            strings_base,
-                            budget,
-                            pending_fences,
-                            horizon_last,
-                            horizon_deadline: None,
-                        },
+        let result = catch_operation(state, |state| {
+            let fence_sources = sources.clone();
+            let _sources = install(sources, written);
+            let splice = if let Some((target, fence)) = selection {
+                release_operation_inputs(state);
+                ladder.rewind_engine(state, target);
+                assert!(
+                    fence.restore_inputs(state),
+                    "eligible replay fence failed input reconstruction"
+                );
+                Some(Splice {
+                    at: fence.splice_at(),
+                    resume_pending_command: fence.resume_pending_command(),
+                })
+            } else {
+                ladder.rewind_engine(state, 0);
+                None
+            };
+            let first_shipped = state.shipout.total_pages.max(0) as usize;
+            let horizon_last = viewport.map(|range| range.last.max(first_shipped));
+            ladder.clear_protections();
+            configure(state, &config);
+            state.io.reopen_terminal();
+            run_document(
+                state,
+                ladder,
+                DocumentRun {
+                    input: &input,
+                    snapshot: &fence_sources,
+                    splice,
+                    recovery_rung_clock: Some(replay_clock),
+                    fences: FencePlan {
+                        strings_base,
+                        budget,
+                        pending_fences,
+                        horizon_last,
+                        horizon_deadline: None,
                     },
-                    &mut checkpoint_activity,
-                )
-            }))
-        })?;
+                },
+                &mut checkpoint_activity,
+            )
+        });
         if let OperationResult::Horizoned { rung_clock, .. } = &result {
             self.pending_continuation = Some(TailContinuation {
                 rung_clock: *rung_clock,
@@ -581,10 +565,7 @@ impl IncrementalXeTeXSession {
     }
 
     /// Resume a viewport-bounded edit from its exact command fence to `\end`.
-    pub fn continue_tail(
-        &mut self,
-        launcher: &mut CoreBridgeLauncher,
-    ) -> Result<Option<EngineFrame>> {
+    pub fn continue_tail(&mut self) -> Result<Option<EngineFrame>> {
         let Some(TailContinuation {
             rung_clock,
             pinned_clock,
@@ -624,44 +605,42 @@ impl IncrementalXeTeXSession {
         let horizon_deadline = self.config.tail_chunk.map(|budget| Instant::now() + budget);
         let replay_clock = ladder.rung_clock(target).unwrap_or(rung_clock);
         let mut checkpoint_activity = CheckpointActivity::default();
-        let result = launcher.with_global_lock(|api| {
-            Ok(catch_operation(api, state, |state| {
-                let _sources = install(sources, written);
-                release_operation_inputs(state);
-                ladder.rewind_engine(state, target);
-                if !fence.restore_inputs(state) {
-                    ladder.rewind_engine(state, 0);
-                    return OperationResult::Aborted;
-                }
-                // Pin the fences just before the edit, where the next keystroke
-                // most likely lands. Spreading evenly keeps the rest of the prefix.
-                assert!(ladder.protect_rungs_before(pinned, budget.min_recent_rungs));
-                // An earlier chunk's horizon is spent once resumed from.
-                if target > pinned {
-                    ladder.unprotect(target);
-                }
-                configure(state, &config);
-                state.shipout.rust_stdout = output_open_stdout();
-                run_document(
-                    state,
-                    ladder,
-                    DocumentRun {
-                        input: &input,
-                        snapshot: &fence_sources,
-                        splice: Some(splice),
-                        recovery_rung_clock: Some(rung_clock),
-                        fences: FencePlan {
-                            strings_base,
-                            budget,
-                            pending_fences: Vec::new(),
-                            horizon_last: None,
-                            horizon_deadline,
-                        },
+        let result = catch_operation(state, |state| {
+            let _sources = install(sources, written);
+            release_operation_inputs(state);
+            ladder.rewind_engine(state, target);
+            if !fence.restore_inputs(state) {
+                ladder.rewind_engine(state, 0);
+                return OperationResult::Aborted;
+            }
+            // Pin the fences just before the edit, where the next keystroke
+            // most likely lands. Spreading evenly keeps the rest of the prefix.
+            assert!(ladder.protect_rungs_before(pinned, budget.min_recent_rungs));
+            // An earlier chunk's horizon is spent once resumed from.
+            if target > pinned {
+                ladder.unprotect(target);
+            }
+            configure(state, &config);
+            state.io.reopen_terminal();
+            run_document(
+                state,
+                ladder,
+                DocumentRun {
+                    input: &input,
+                    snapshot: &fence_sources,
+                    splice: Some(splice),
+                    recovery_rung_clock: Some(rung_clock),
+                    fences: FencePlan {
+                        strings_base,
+                        budget,
+                        pending_fences: Vec::new(),
+                        horizon_last: None,
+                        horizon_deadline,
                     },
-                    &mut checkpoint_activity,
-                )
-            }))
-        })?;
+                },
+                &mut checkpoint_activity,
+            )
+        });
         // A chunked settle stopped at a page boundary and continues from there.
         if let OperationResult::Horizoned { rung_clock, .. } = &result {
             self.pending_continuation = Some(TailContinuation {
@@ -695,7 +674,7 @@ impl IncrementalXeTeXSession {
     }
 
     /// Release process-global native resources and all initialized arenas.
-    pub fn finish(&mut self, launcher: &mut CoreBridgeLauncher) -> Result<()> {
+    pub fn finish(&mut self) -> Result<()> {
         if self.dead {
             return Ok(());
         }
@@ -705,19 +684,16 @@ impl IncrementalXeTeXSession {
         }
         let state = &mut *self.state;
         let ladder = self.ladder.as_mut().expect("opened session without ladder");
-        let teardown = launcher.with_global_lock(|api| {
-            Ok(panic::catch_unwind(AssertUnwindSafe(|| {
-                run_locked(api, state, |state| {
-                    release_operation_inputs(state);
-                    ladder.rewind_engine(state, 0);
-                    cleanup(state);
-                })
-            }))
-            .is_err())
-        });
+        let panicked = panic::catch_unwind(AssertUnwindSafe(|| {
+            run_locked(state, |state| {
+                release_operation_inputs(state);
+                ladder.rewind_engine(state, 0);
+                cleanup(state);
+            })
+        }))
+        .is_err();
         self.dead = true;
         self.release_global_lease();
-        let panicked = teardown?;
         if panicked {
             bail!("resident XeTeX session panicked during teardown");
         }
@@ -1001,22 +977,19 @@ fn history_to_outcome(history: i32) -> Result<TexOutcome> {
 }
 
 fn catch_operation(
-    api: &mut CoreBridgeState<'_, '_>,
     state: &mut EngineState,
     operation: impl FnOnce(&mut EngineState) -> OperationResult,
 ) -> OperationResult {
-    panic::catch_unwind(AssertUnwindSafe(|| run_locked(api, state, operation)))
+    panic::catch_unwind(AssertUnwindSafe(|| run_locked(state, operation)))
         .unwrap_or(OperationResult::Panicked)
 }
 
-fn run_locked<R>(
-    api: &mut CoreBridgeState<'_, '_>,
-    state: &mut EngineState,
-    operation: impl FnOnce(&mut EngineState) -> R,
-) -> R {
-    let _bridge = enter(api);
+/// Runs `operation` under the lock every engine run takes, then hands the host
+/// what the open outputs hold.
+fn run_locked<R>(state: &mut EngineState, operation: impl FnOnce(&mut EngineState) -> R) -> R {
+    let _lock = engine_lock();
     let result = operation(state);
-    state.shipout.publish_open_outputs();
+    state.shipout.publish_open_outputs(&mut state.io);
     result
 }
 

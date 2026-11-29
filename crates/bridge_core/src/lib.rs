@@ -227,7 +227,7 @@ unsafe extern "C" {
     fn _ttbc_get_error_message() -> *const libc::c_char;
     fn _ttbc_set_error_message(message: *const libc::c_char);
     #[allow(improper_ctypes)]
-    fn ttbc_global_engine_enter(api: *mut CoreBridgeState<'_, '_>) -> *mut libc::c_void;
+    fn ttbc_global_engine_enter(api: *mut CoreBridgeState<'_>) -> *mut libc::c_void;
     fn ttbc_global_engine_exit();
 }
 
@@ -403,12 +403,19 @@ impl<'a> CoreBridgeLauncher<'a> {
     /// should return `Err(EngineAbortedError::new_abort_indicator())`.
     pub fn with_global_lock<F, T>(&mut self, callback: F) -> Result<T>
     where
-        F: FnOnce(&mut CoreBridgeState<'_, '_>) -> Result<T>,
+        F: FnOnce(&mut CoreBridgeState<'_>) -> Result<T>,
+    {
+        self.with_host_locked(|host| callback(&mut CoreBridgeState::new(host)))
+    }
+
+    /// Like [`Self::with_global_lock`], for an engine that builds its own
+    /// bridge state over this launcher's host.
+    pub fn with_host_locked<F, T>(&mut self, callback: F) -> Result<T>
+    where
+        F: FnOnce(BridgeHost<'_>) -> Result<T>,
     {
         let _guard = engine_lock();
-        let mut host = self.host();
-        let mut state = CoreBridgeState::new(&mut host);
-        let result = callback(&mut state);
+        let result = callback(self.host());
 
         if let Err(ref e) = result
             && e.downcast_ref::<EngineAbortedError>().is_some()
@@ -442,8 +449,8 @@ pub struct BridgeHost<'h> {
 /// Code that invokes a Tectonic C/C++ engine should pass a pointer to one of
 /// these state structures into the C/C++ layer. It is essential that lifetimes
 /// be properly managed across the Rust/C boundary.
-pub struct CoreBridgeState<'a, 'h> {
-    host: &'a mut BridgeHost<'h>,
+pub struct CoreBridgeState<'h> {
+    host: BridgeHost<'h>,
 
     input_handles: Vec<Option<InputHandle>>,
 
@@ -894,9 +901,9 @@ impl<'h> BridgeHost<'h> {
     }
 }
 
-impl<'a, 'h> CoreBridgeState<'a, 'h> {
+impl<'h> CoreBridgeState<'h> {
     /// A state over `host` with no files open.
-    pub fn new(host: &'a mut BridgeHost<'h>) -> Self {
+    pub fn new(host: BridgeHost<'h>) -> Self {
         CoreBridgeState {
             host,
             output_handles: Vec::new(),
@@ -908,7 +915,7 @@ impl<'a, 'h> CoreBridgeState<'a, 'h> {
 
     /// The host this state reaches the outside world through.
     pub fn host(&mut self) -> &mut BridgeHost<'h> {
-        self.host
+        &mut self.host
     }
 
     /// Makes this state the one C support code reaches through the `ttstub_*`
@@ -1080,6 +1087,12 @@ impl<'a, 'h> CoreBridgeState<'a, 'h> {
                 true
             }
         }
+    }
+
+    /// Takes an open input out of this state, for a reader that holds it itself.
+    /// Close it with [`BridgeHost::close_input`].
+    pub fn take_input(&mut self, id: InputId) -> InputHandle {
+        self.input_handles[id.idx()].take().unwrap()
     }
 
     /// Close the provided input, performing any necessary handling.
@@ -1666,14 +1679,17 @@ fn an_error_on_one_candidate_does_not_hide_the_next() {
     let mut mem = MemoryIo::new(false);
     mem.create_entry("doc", b"x".to_vec());
     let mut refuses = Refuses;
-    let mut hooks = MinimalDriver::new(IoStack::new(vec![&mut mem, &mut refuses]));
+    let mut hooks = MinimalDriver::new(IoStack::new(vec![
+        Box::new(&mut mem),
+        Box::new(&mut refuses),
+    ]));
     let mut status = NoopStatusBackend::default();
-    let mut host = BridgeHost::new(
+    let host = BridgeHost::new(
         Held::Borrowed(&mut hooks),
         Held::Borrowed(&mut status),
         SecuritySettings::default(),
     );
-    let mut state = CoreBridgeState::new(&mut host);
+    let mut state = CoreBridgeState::new(host);
     assert!(state.input_open("doc", FileFormat::Tex, false).is_some());
     assert_eq!(state.latest_input_found(), &FoundAs::Asked);
     assert!(state.input_open("other", FileFormat::Tex, false).is_none());

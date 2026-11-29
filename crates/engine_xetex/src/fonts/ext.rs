@@ -14,11 +14,9 @@ use super::{FontEngineHandle, FontSize, OTGR_FONT_FLAG};
 use crate::base::codes::{ConvertCode, LastItemCode};
 use crate::base::params::IntPar;
 use crate::base::units::{FontId, Scaled};
-use crate::ffi::bridge::{FileFormat, input_get_size, input_open, input_read, with_bridge};
 use crate::ffi::teckit_icu::{FontMappingHandle, hb_tag};
-use crate::files::io::{
-    AUTO, ICUMAPPING, RAW, UTF8, UTF16BE, UTF16LE, icu_converter_exists, input_close,
-};
+use crate::files::engine_io::{EngineIo, FileFormat};
+use crate::files::io::{AUTO, ICUMAPPING, RAW, UTF8, UTF16BE, UTF16LE, icu_converter_exists};
 use crate::print::errors::Abort;
 use crate::print::{
     begin_diagnostic, end_diagnostic, font_feature_warning, font_mapping_warning, print, print_nl,
@@ -249,18 +247,18 @@ pub(crate) fn load_mapping_file(
         .unwrap_or(file_name.len());
     let name = &file_name[..name_len];
 
-    let map = input_open(name, FileFormat::MiscFonts, false);
+    let map = st.io.input_open(name, FileFormat::MiscFonts, false);
     if map == 0 {
         font_mapping_warning(st, name, font_name, 1);
         return Ok(None);
     }
 
-    let mapping_size = input_get_size(map);
+    let mapping_size = st.io.input_get_size(map);
     let mut mapping = vec![0u8; mapping_size];
-    if !input_read(map, &mut mapping) {
+    if !st.io.input_read(map, &mut mapping) {
         return Err(Abort::Internal("could not read mapping file"));
     }
-    if input_close(map) {
+    if st.io.input_close(map) {
         return Err(Abort::InputClose);
     }
 
@@ -534,13 +532,22 @@ fn c_path(path: &[u8]) -> &str {
     }
 }
 
-fn font_from_file(path: &[u8], index: c_int, point_size: Scaled) -> Option<Font> {
+fn font_from_file(
+    io: &mut EngineIo<'_>,
+    path: &[u8],
+    index: c_int,
+    point_size: Scaled,
+) -> Option<Font> {
     let path = c_path(path);
-    with_bridge(|io| Font::from_file(path, index as usize, point_size.raw(), io))
+    Font::from_file(path, index as usize, point_size.raw(), io.bridge())
 }
 
-fn font_from_platform(font_ref: &PlatformFontRef, point_size: Scaled) -> Option<Font> {
-    with_bridge(|io| Font::from_platform(font_ref.clone(), point_size.raw(), io))
+fn font_from_platform(
+    io: &mut EngineIo<'_>,
+    font_ref: &PlatformFontRef,
+    point_size: Scaled,
+) -> Option<Font> {
+    Font::from_platform(font_ref.clone(), point_size.raw(), io.bridge())
 }
 
 /// The point size to load at, `size` resolved against `font`'s design size.
@@ -579,11 +586,12 @@ pub(crate) fn find_native_font(
         let path = &name_string[1..];
         let scaled_size = match size {
             FontSize::At(s) => s,
-            FontSize::Scaled(_) => {
-                point_size(font_from_file(path, split.index, Scaled::UNITY * 10), size)
-            }
+            FontSize::Scaled(_) => point_size(
+                font_from_file(&mut st.io, path, split.index, Scaled::UNITY * 10),
+                size,
+            ),
         };
-        if let Some(font) = font_from_file(path, split.index, scaled_size) {
+        if let Some(font) = font_from_file(&mut st.io, path, split.index, scaled_size) {
             set_loaded_font_design_size(d2fix(font.design_size()));
             let found = font.found_name().to_vec();
 
@@ -609,10 +617,9 @@ pub(crate) fn find_native_font(
             }
         }
     } else {
-        let found = with_bridge(|io| {
-            FontManager::with_font_manager(|mgr| {
-                mgr.find_font(name_string, var_string.as_mut(), fix2d(size.raw()), io)
-            })
+        let io = st.io.bridge();
+        let found = FontManager::with_font_manager(|mgr| {
+            mgr.find_font(name_string, var_string.as_mut(), fix2d(size.raw()), io)
         });
         if let Some(font_ref) = found {
             if st.eqtb.int_par(IntPar::XetexTracingFonts) > 0 {
@@ -632,11 +639,13 @@ pub(crate) fn find_native_font(
 
             let scaled_size = match size {
                 FontSize::At(s) => s,
-                FontSize::Scaled(_) => point_size(font_from_platform(&font_ref, size.raw()), size),
+                FontSize::Scaled(_) => {
+                    point_size(font_from_platform(&mut st.io, &font_ref, size.raw()), size)
+                }
             };
 
             let mut engine = None;
-            if let Some(font) = font_from_platform(&font_ref, scaled_size) {
+            if let Some(font) = font_from_platform(&mut st.io, &font_ref, scaled_size) {
                 engine = load_ot_font(st, font, scaled_size, feat_string.as_deref(), &full_name)?;
             }
 

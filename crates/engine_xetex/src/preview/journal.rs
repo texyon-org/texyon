@@ -95,7 +95,7 @@ pub(crate) use journaled_fields;
 
 journaled_fields! {
     /// Undoes one epoch of the whole engine.
-    pub(crate) struct EngineDelta for EngineState {
+    pub(crate) struct EngineDelta for EngineState<'_> {
         mem: MemDelta,
         eqtb: EqtbDelta,
     }

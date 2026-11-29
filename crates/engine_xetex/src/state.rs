@@ -4,6 +4,7 @@ use crate::base::random::Random;
 use crate::build::extension::SourceSpecials;
 use crate::build::hyphenation::HyphState;
 use crate::build::main_control::InterCharState;
+use crate::files::engine_io::EngineIo;
 use crate::fonts::FontState;
 use crate::memory::mem::MemState;
 use crate::preview::cancellation::CancellationState;
@@ -17,8 +18,7 @@ use crate::tables::eqtb::EqtbState;
 use crate::tables::save::SaveStackState;
 use crate::tables::string_pool::StringsState;
 
-#[derive(Default)]
-pub(crate) struct EngineState {
+pub(crate) struct EngineState<'h> {
     pub config: ConfigState,
     pub cancellation: CancellationState,
     pub errors: ErrorState,
@@ -37,6 +37,48 @@ pub(crate) struct EngineState {
     pub interchar: InterCharState,
     /// Not checkpointed: a restore keeps the operation's list.
     pub diagnostics: DiagnosticsState,
+    pub io: EngineIo<'h>,
+}
+
+impl<'h> EngineState<'h> {
+    pub(crate) fn new(io: EngineIo<'h>) -> Self {
+        EngineState {
+            config: ConfigState::default(),
+            cancellation: CancellationState::default(),
+            errors: ErrorState::default(),
+            random: Random::default(),
+            shipout: ShipoutState::default(),
+            scanner: ScannerState::default(),
+            save_stack: SaveStackState::default(),
+            eqtb: EqtbState::default(),
+            mem: MemState::default(),
+            input: InputClusterState::default(),
+            strings: StringsState::default(),
+            hyph: HyphState::default(),
+            fonts: FontState::default(),
+            src_specials: SourceSpecials::default(),
+            synctex: SynctexCtxt::default(),
+            interchar: InterCharState::default(),
+            diagnostics: DiagnosticsState::default(),
+            io,
+        }
+    }
+}
+
+/// A state whose host serves no files, for tests.
+#[cfg(test)]
+impl Default for EngineState<'static> {
+    fn default() -> Self {
+        use texyon_bridge_core::{BridgeHost, Held, MinimalDriver, SecuritySettings};
+        use texyon_io_base::MemoryIo;
+        use texyon_status_base::NoopStatusBackend;
+
+        Self::new(EngineIo::new(BridgeHost::new(
+            Held::Owned(Box::new(MinimalDriver::new(MemoryIo::new(false)))),
+            Held::Owned(Box::new(NoopStatusBackend::default())),
+            SecuritySettings::default(),
+        )))
+    }
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]

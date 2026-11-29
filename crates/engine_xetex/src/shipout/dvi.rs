@@ -4,7 +4,7 @@ use std::mem;
 
 use crate::base::consts::TEX_INFINITY;
 use crate::base::units::Scaled;
-use crate::ffi::bridge::output_write;
+use crate::files::output_file::OutputFile;
 use crate::memory::glyph_arena::FixedPoint;
 use crate::preview::page_manifest::PageManifest;
 use crate::print::errors::Abort;
@@ -72,7 +72,8 @@ impl MoveReg {
 
 #[derive(Clone, Default)]
 pub(crate) struct DviWriter {
-    pub file: usize,
+    /// The XDV file of the running operation. Checkpoints never keep it.
+    pub file: Option<OutputFile>,
     buf: Vec<u8>,
     limit: i32,
     ptr: i32,
@@ -123,14 +124,15 @@ impl DviWriter {
     /// current operation.
     pub(crate) fn into_checkpoint(mut self) -> DviWriter {
         self.manifest = PageManifest::default();
+        self.file = None;
         self
     }
 
     /// Returns to a checkpoint, reusing this buffer's allocation and keeping
-    /// the page manifest.
+    /// the page manifest and the file.
     pub(crate) fn restore(&mut self, saved: &DviWriter) {
         let DviWriter {
-            file,
+            file: _,
             ref buf,
             limit,
             ptr,
@@ -143,7 +145,7 @@ impl DviWriter {
         } = *saved;
         self.buf.clone_from(buf);
         *self = DviWriter {
-            file,
+            file: self.file.take(),
             buf: mem::take(&mut self.buf),
             limit,
             ptr,
@@ -156,10 +158,11 @@ impl DviWriter {
         };
     }
 
-    fn write_to_file(&self, a: i32, b: i32) -> Result<(), Abort> {
-        if !output_write(self.file, &self.buf[a as usize..=b as usize]) {
+    fn write_to_file(&mut self, a: i32, b: i32) -> Result<(), Abort> {
+        let Some(file) = &mut self.file else {
             return Err(Abort::Internal("failed to write data to XDV file"));
-        }
+        };
+        file.extend(&self.buf[a as usize..=b as usize]);
         Ok(())
     }
 

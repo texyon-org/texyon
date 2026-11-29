@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use texyon_bridge_core::{EOF, InputId};
 
-use crate::ffi::bridge::disk_read_whole;
 use crate::ffi::teckit_icu::with_c_str;
+use crate::files::engine_io::EngineIo;
 use crate::preview::replay::adapter::{self, MemoryInputId};
 
 /// A fixed-width encoding the engine decodes itself.
@@ -130,12 +130,12 @@ pub(crate) struct InputFileCheckpoint {
 impl InputFile {
     /// The file behind a bridge or replay handle, `None` for the invalid handle.
     /// A bridge file is read whole and its handle closed.
-    pub(crate) fn open(handle: usize) -> Option<Self> {
+    pub(crate) fn open(io: &mut EngineIo<'_>, handle: usize) -> Option<Self> {
         if let Some(id) = MemoryInputId::from_handle(handle) {
             let (bytes, pos) = adapter::contents(id);
             return Some(Self::over(bytes, pos, Some(id), false));
         }
-        let (bytes, close_failed) = disk_read_whole(InputId::from_raw(handle)?);
+        let (bytes, close_failed) = io.disk_read_whole(InputId::from_raw(handle)?);
         Some(Self::over(Arc::from(bytes), 0, None, close_failed))
     }
 

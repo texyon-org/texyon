@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use crate::ffi::bridge::publish_output;
+use crate::files::engine_io::EngineIo;
 
 /// An output file being written.
 ///
@@ -20,8 +20,8 @@ pub(crate) struct OutputFile {
 impl OutputFile {
     /// Opens `name` for writing: the host sees it created empty, as TeX truncates it.
     /// `None` when the host refuses it.
-    pub(crate) fn create(name: &[u8]) -> Option<Self> {
-        publish_output(name, &[]).then(|| Self::new(name))
+    pub(crate) fn create(io: &mut EngineIo<'_>, name: &[u8]) -> Option<Self> {
+        io.publish_output(name, &[]).then(|| Self::new(name))
     }
 
     fn new(name: &[u8]) -> Self {
@@ -38,14 +38,19 @@ impl OutputFile {
         self.len += 1;
     }
 
+    pub(crate) fn extend(&mut self, bytes: &[u8]) {
+        self.bytes.borrow_mut().extend_from_slice(bytes);
+        self.len += bytes.len();
+    }
+
     /// Cuts the bytes back to this copy's length, after restoring a checkpoint.
     pub(crate) fn rewind(&self) {
         self.bytes.borrow_mut().truncate(self.len);
     }
 
     /// Hands the bytes so far to the host. Returns `false` on failure.
-    pub(crate) fn publish(&self) -> bool {
-        publish_output(&self.name, &self.bytes.borrow())
+    pub(crate) fn publish(&self, io: &mut EngineIo<'_>) -> bool {
+        io.publish_output(&self.name, &self.bytes.borrow())
     }
 }
 

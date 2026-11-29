@@ -6,7 +6,6 @@ use crate::base::mode::Mode;
 use crate::base::params::IntPar;
 use crate::base::token::{TokCursor, Token, TokenList};
 use crate::base::units::StrNumber;
-use crate::ffi::bridge::shell_escape;
 use crate::files::io::{FileName, may_write};
 use crate::files::output_file::OutputFile;
 use crate::memory::node::{NodePtr, OpenNode, PicNode, WhatsitNode, WhatsitVariant, WriteNode};
@@ -144,7 +143,7 @@ fn write_out(st: &mut EngineState, write: NodePtr<WriteNode>) -> Result<(), Abor
             print_nl(st, "");
             print_ln(st);
         } else {
-            shell_escape(st.strings.cur_string());
+            st.io.shell_escape(st.strings.cur_string());
         }
         st.strings.discard_cur_string();
     }
@@ -229,8 +228,8 @@ fn out_write_stream(
         ext,
     };
     let path = file.path(&st.strings);
-    let output = if may_write(&path) {
-        OutputFile::create(&path)
+    let output = if may_write(&mut st.io, &path) {
+        OutputFile::create(&mut st.io, &path)
     } else {
         None
     };
@@ -254,6 +253,6 @@ fn out_write_stream(
 /// Closes `\write` stream `stream`, handing its file to the host. Streams 16 and up are never open.
 pub(crate) fn close_write_stream(st: &mut EngineState, stream: usize) {
     if let Some(file) = st.shipout.write_file.get_mut(stream).and_then(Option::take) {
-        file.publish();
+        file.publish(&mut st.io);
     }
 }

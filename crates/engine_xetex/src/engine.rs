@@ -23,8 +23,8 @@ use crate::build::hyphenation::{HYPH_PRIME, TRIE_OP_SIZE, TrieOp, TriePtr};
 use crate::build::main_control::{main_control, main_control_resume};
 use crate::build::packaging::{CurMarks, MarksAction};
 use crate::build::pagebuilder::{PageContents, initialize_pagebuilder_variables};
-use crate::ffi::bridge::{enter, output_open_stdout, set_error_message};
 use crate::ffi::clock::{get_date_and_time, get_seconds_and_micros, init_start_time};
+use crate::files::engine_io::{EngineIo, set_error_message};
 use crate::files::format_io::{load_fmt_file, store_fmt_file};
 use crate::files::io::{
     close_files_and_terminate, init_io, open_log_file, reopen_resident_outputs, start_input,
@@ -498,20 +498,18 @@ fn initialize_primitives(st: &mut EngineState) -> Result<(), Abort> {
 /// A Rust panic is caught and turned into a `HISTORY_FATAL_ERROR` return with
 /// a surfaced message instead of unwinding into the host.
 pub(crate) fn run_engine(
-    api: &mut texyon_bridge_core::CoreBridgeState,
+    io: EngineIo<'_>,
     config: ConfigState,
     dump_name: &str,
     input_file_name: &str,
     build_date: libc::time_t,
 ) -> i32 {
-    let _bridge = enter(api);
-
-    let mut st = Box::new(EngineState::default());
+    let mut st = Box::new(EngineState::new(io));
     st.config = config;
     let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
         run_engine_inner(&mut st, dump_name, input_file_name, build_date)
     }));
-    st.shipout.publish_open_outputs();
+    st.shipout.publish_open_outputs(&mut st.io);
     match outcome {
         Ok(rv) => rv,
         Err(payload) => {
@@ -583,7 +581,7 @@ pub(crate) fn initialize_engine(
     dump_name: &str,
     build_date: libc::time_t,
 ) -> InitOutcome {
-    st.shipout.rust_stdout = output_open_stdout();
+    st.io.reopen_terminal();
 
     if st.config.file_line_error_style_p < 0 {
         st.config.file_line_error_style_p = 0;

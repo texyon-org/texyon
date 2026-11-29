@@ -595,7 +595,7 @@ mod tests {
 
     const COUNT1: IntLoc = IntLoc::count(Register::of(1));
 
-    fn state() -> EngineState {
+    fn state() -> EngineState<'static> {
         let mut st = EngineState::default();
         st.mem.data = zeroed_vec(8).into();
         st.eqtb.hash = vec![HashEntry::default(); 1].into();

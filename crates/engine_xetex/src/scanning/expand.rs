@@ -548,14 +548,14 @@ fn conv_toks(st: &mut EngineState, c: ConvertCode) -> Result<(), Abort> {
             let saved = save_scan(st)?;
             let s = scan_text_to_string(st, &saved)?;
             let b = st.strings.pool_ptr;
-            st.strings.file_mod_date(s)?;
+            st.strings.file_mod_date(&mut st.io, s)?;
             return ins_file_query_result(st, &saved, s, b);
         }
         ConvertCode::FileSize => {
             let saved = save_scan(st)?;
             let s = scan_text_to_string(st, &saved)?;
             let b = st.strings.pool_ptr;
-            st.strings.file_size(s)?;
+            st.strings.file_size(&mut st.io, s)?;
             return ins_file_query_result(st, &saved, s, b);
         }
         ConvertCode::MdfiveSum => {
@@ -563,7 +563,7 @@ fn conv_toks(st: &mut EngineState, c: ConvertCode) -> Result<(), Abort> {
             let is_file = scan_keyword(st, "file")?;
             let s = scan_text_to_string(st, &saved)?;
             let b = st.strings.pool_ptr;
-            st.strings.md5_sum(s, is_file);
+            st.strings.md5_sum(&mut st.io, s, is_file);
             return ins_file_query_result(st, &saved, s, b);
         }
         ConvertCode::FileDump => {
@@ -582,7 +582,7 @@ fn conv_toks(st: &mut EngineState, c: ConvertCode) -> Result<(), Abort> {
             )?;
             let s = scan_text_to_string(st, &saved)?;
             let b = st.strings.pool_ptr;
-            st.strings.file_dump(s, offset, length)?;
+            st.strings.file_dump(&mut st.io, s, offset, length)?;
             return ins_file_query_result(st, &saved, s, b);
         }
         ConvertCode::Strcmp => {

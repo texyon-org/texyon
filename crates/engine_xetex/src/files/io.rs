@@ -7,19 +7,15 @@ use std::{iter, mem, slice};
 use texyon_bridge_core::EOF;
 
 use crate::base::cmd::Cmd;
-use crate::base::consts::{BIGGEST_USV, CLOSED, EMPTY_STRING, INVALID_HANDLE, JUST_OPEN};
+use crate::base::consts::{BIGGEST_USV, CLOSED, EMPTY_STRING, JUST_OPEN};
 use crate::base::params::IntPar;
 use crate::base::token::TokCursor;
 use crate::base::units::{BufPos, StrNumber};
 use crate::base::utf8;
 use crate::base::utf8::{BYTES_FROM_UTF8, OFFSETS_FROM_UTF8, next_utf8_char};
 use crate::engine::output_file_extension;
-use crate::ffi::bridge::{
-    FileFormat, directory_exists, input_open, input_open_primary, last_input_abspath,
-    last_input_found, output_flush, output_open,
-};
-pub(crate) use crate::ffi::bridge::{input_close, input_seek};
-use crate::ffi::teckit_icu::FontMappingHandle;
+pub(crate) use crate::ffi::teckit_icu::FontMappingHandle;
+use crate::files::engine_io::{EngineIo, FileFormat};
 use crate::files::input_file::{Decoder, Encoding, IcuConverter, InputFile};
 use crate::files::output_file::OutputFile;
 use crate::print::diagnostic::warn_host;
@@ -61,7 +57,7 @@ pub(crate) enum FileSlot {
 }
 
 impl FileSlot {
-    fn get(self, st: &mut EngineState) -> &mut InputSlot {
+    fn get<'a>(self, st: &'a mut EngineState) -> &'a mut InputSlot {
         match self {
             FileSlot::Input(idx) => &mut st.input.input_file[idx],
             FileSlot::Read(idx) => &mut st.input.read_file[idx],
@@ -139,28 +135,28 @@ pub(crate) fn open_input_file(
     filefmt: FileFormat,
 ) -> Option<(InputFile, FoundInput)> {
     let handle = if filefmt == FileFormat::TexyonPrimary {
-        input_open_primary()
+        st.io.input_open_primary()
     } else if path.first() == Some(&b'|') {
         // TeX Live without shell escape takes the name as a file, which is not found.
         warn_host(st, "TeXyoN cannot read from shell commands");
         return None;
     } else {
-        input_open(path, filefmt, false)
+        st.io.input_open(path, filefmt, false)
     };
-    let file = InputFile::open(handle)?;
+    let file = InputFile::open(&mut st.io, handle)?;
 
     let name = if filefmt == FileFormat::TexyonPrimary {
         path.to_vec()
     } else {
-        last_found_name(path)
+        last_found_name(&st.io, path)
     };
-    let abspath = last_input_abspath();
+    let abspath = st.io.last_input_abspath();
     Some((file, FoundInput { name, abspath }))
 }
 
 /// The name the last input asked as `path` was found under, as kpathsea returns it.
-pub(crate) fn last_found_name(path: &[u8]) -> Vec<u8> {
-    last_input_found().name(path)
+pub(crate) fn last_found_name(io: &EngineIo<'_>, path: &[u8]) -> Vec<u8> {
+    io.last_input_found().name(path)
 }
 
 pub(crate) fn u_open_in(
@@ -595,12 +591,12 @@ impl TexPrint for FileName {
 
 /// Whether TeX may write `\openout` file `path`: kpathsea's default `openout_any = p` refuses
 /// absolute names, `..` steps and names starting with a dot, and the directory must exist.
-pub(crate) fn may_write(path: &[u8]) -> bool {
+pub(crate) fn may_write(io: &mut EngineIo<'_>, path: &[u8]) -> bool {
     if !stays_in_output_dir(path) {
         return false;
     }
     match path.iter().rposition(|&b| b == b'/') {
-        Some(slash) => directory_exists(&path[..slash]),
+        Some(slash) => io.directory_exists(&path[..slash]),
         None => true,
     }
 }
@@ -783,7 +779,7 @@ pub(crate) fn open_log_file(st: &mut EngineState) -> Result<(), Abort> {
 
     let log_path = pack_job_name(st, ".log")?;
 
-    let Some(log) = OutputFile::create(&log_path) else {
+    let Some(log) = OutputFile::create(&mut st.io, &log_path) else {
         return Err(Abort::Internal("cannot open log file output"));
     };
     st.shipout.log = Some(log);
@@ -814,15 +810,14 @@ pub(crate) fn open_log_file(st: &mut EngineState) -> Result<(), Abort> {
 /// diagnostic pointers are valid only for the operation that created them.
 pub(crate) fn reopen_resident_outputs(st: &mut EngineState) -> Result<(), Abort> {
     st.diagnostics.resume_after(st.shipout.diagnostics_issued);
-    st.shipout.dvi.file = INVALID_HANDLE;
+    st.shipout.dvi.file = None;
 
     if st.shipout.output_file_name != StrNumber::NONE {
         let dvi_path = pack_job_name(st, output_file_extension(st))?;
-        let handle = output_open(&dvi_path, false);
-        if handle == INVALID_HANDLE {
+        let Some(file) = OutputFile::create(&mut st.io, &dvi_path) else {
             return Err(Abort::Internal("cannot reopen XDV file output"));
-        }
-        st.shipout.dvi.file = handle;
+        };
+        st.shipout.dvi.file = Some(file);
     }
 
     Ok(())
@@ -842,7 +837,7 @@ pub(crate) fn close_files_and_terminate(st: &mut EngineState) -> Result<(), Abor
     if st.errors.log_opened {
         log_putc(st, b'\n');
         if let Some(log) = st.shipout.log.take() {
-            log.publish();
+            log.publish(&mut st.io);
         }
         st.shipout.selector = st.shipout.selector.without_log();
         if st.shipout.selector == Selector::TermOnly {
@@ -1017,7 +1012,7 @@ pub(crate) fn start_input(
     print_char(st, b'(');
     st.input.open_parens += 1;
     print(st, full_name);
-    output_flush(st.shipout.rust_stdout);
+    st.io.terminal_flush();
 
     let tracing_stack_levels = st.eqtb.int_par(IntPar::TracingStackLevels);
     if tracing_stack_levels > 0 {

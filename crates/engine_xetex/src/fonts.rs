@@ -7,8 +7,8 @@ use std::rc::Rc;
 use crate::base::consts::{EMPTY_STRING, NULL_FONT, TOO_BIG_CHAR};
 use crate::base::params::IntPar;
 use crate::base::units::{FontId, Scaled, StrNumber};
-use crate::ffi::bridge::FileFormat;
 use crate::ffi::teckit_icu::{FontMappingHandle, LinebreakHandle};
+use crate::files::engine_io::FileFormat;
 use crate::files::io::{FileName, ScannedName, open_input_file};
 use crate::fonts::ext::{
     NativeFontMetrics, aat_get_font_metrics, apply_tfm_font_mapping, find_native_font,

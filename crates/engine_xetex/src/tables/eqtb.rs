@@ -1085,7 +1085,7 @@ mod tests {
     use crate::base::consts::LEVEL_ZERO;
     use crate::tables::save::unsave;
 
-    fn state() -> EngineState {
+    fn state() -> EngineState<'static> {
         let mut st = EngineState::default();
         st.eqtb.ints = Table::new(IntLoc::LEN, 0);
         st.save_stack.alloc(16);

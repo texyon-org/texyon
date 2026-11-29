@@ -1,12 +1,12 @@
 //! Shipping boxes out to the XDV file.
 
-use crate::base::consts::{INVALID_HANDLE, MAX_DIMEN, MIN_HALFWORD, NULL_FONT};
+use crate::base::consts::{MAX_DIMEN, MIN_HALFWORD, NULL_FONT};
 use crate::base::params::{DimenPar, IntPar};
 use crate::base::units::{Dir, FontId, GlueOrder, GlueSign, MemIdx, MemPtr, Scaled, StrNumber};
 use crate::build::packaging::LrState;
 use crate::build::pagebuilder::PageContents;
 use crate::engine::output_file_extension;
-use crate::ffi::bridge::{output_close, output_flush, output_open, strerror};
+use crate::files::engine_io::{EngineIo, strerror};
 use crate::files::io::{make_name_string, open_log_file, pack_job_name};
 use crate::files::output_file::OutputFile;
 use crate::fonts::FontState;
@@ -169,7 +169,7 @@ pub(crate) fn ship_out(st: &mut EngineState, page: NodePtr<BoxNode>) -> Result<(
             print_char(st, b'.');
         }
     }
-    output_flush(st.shipout.rust_stdout);
+    st.io.terminal_flush();
 
     if tracing_output {
         print_char(st, b']');
@@ -223,7 +223,7 @@ pub(crate) fn ship_out(st: &mut EngineState, page: NodePtr<BoxNode>) -> Result<(
         print_char(st, b']');
     }
     st.shipout.dead_cycles = 0;
-    output_flush(st.shipout.rust_stdout);
+    st.io.terminal_flush();
     st.mem.flush_node_list(p)?;
     synctex_teehs(st);
     Ok(())
@@ -260,12 +260,12 @@ fn ship_page(st: &mut EngineState, lr: &mut LrState, page: NodePtr<BoxNode>) -> 
             open_log_file(st)?;
         }
         let path = pack_job_name(st, output_file_extension(st))?;
-        st.shipout.dvi.file = output_open(&path, false);
-        if st.shipout.dvi.file == INVALID_HANDLE {
+        let Some(file) = OutputFile::create(&mut st.io, &path) else {
             return Err(Abort::CannotOpenOutput {
                 name: path.as_slice().into(),
             });
-        }
+        };
+        st.shipout.dvi.file = Some(file);
         st.shipout.output_file_name = make_name_string(st, &path)?;
     }
 
@@ -1424,7 +1424,13 @@ pub(crate) fn finalize_dvi_file(st: &mut EngineState) -> Result<(), Abort> {
         .dvi
         .finish(id_byte(st.config.semantic_pagination_enabled))?;
 
-    let k = u8::from(output_close(st.shipout.dvi.file));
+    let published = st
+        .shipout
+        .dvi
+        .file
+        .take()
+        .is_some_and(|file| file.publish(&mut st.io));
+    let k = u8::from(!published);
     if k == 0 {
         print_nl(st, "Output written on ");
         print(st, st.shipout.output_file_name);
@@ -1612,10 +1618,11 @@ impl ShipoutState {
         self.open_outputs().for_each(OutputFile::rewind);
     }
 
-    /// Hands the host what the open outputs hold so far, for a run that stops with them open.
-    pub(crate) fn publish_open_outputs(&self) {
-        for file in self.open_outputs() {
-            file.publish();
+    /// Hands the host what the open outputs and the XDV hold so far, for a run
+    /// that stops with them open.
+    pub(crate) fn publish_open_outputs(&self, io: &mut EngineIo<'_>) {
+        for file in self.open_outputs().chain(&self.dvi.file) {
+            file.publish(io);
         }
     }
 }
@@ -1653,7 +1660,6 @@ pub(crate) struct ShipoutState {
     pub pdf_last_y_pos: i32,
     /// The open `\openout` streams.
     pub write_file: [Option<OutputFile>; 16],
-    pub rust_stdout: usize,
     /// The transcript, once opened.
     pub log: Option<OutputFile>,
     /// Diagnostics reported so far, captured with every checkpoint.

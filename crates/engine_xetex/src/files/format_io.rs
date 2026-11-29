@@ -5,6 +5,7 @@
 //! into the same place, checking ranges. Items are stored big-endian, an
 //! 8-byte word as one 64-bit value.
 
+use std::io::Read;
 use std::rc::Rc;
 use std::{iter, slice};
 
@@ -12,20 +13,20 @@ use crate::FORMAT_SERIAL;
 use crate::base::cmd::Cmd;
 use crate::base::command::Command;
 use crate::base::consts::{
-    EMPTY_STRING, FONT_BASE, INVALID_HANDLE, LEVEL_ONE, MAX_FONT_MAX, MAX_HALFWORD, NULL_FONT,
-    PRIM_SIZE, TEX_NULL, TOO_BIG_CHAR,
+    EMPTY_STRING, FONT_BASE, LEVEL_ONE, MAX_FONT_MAX, MAX_HALFWORD, NULL_FONT, PRIM_SIZE, TEX_NULL,
+    TOO_BIG_CHAR,
 };
 use crate::base::params::IntPar;
 use crate::base::token::{ListSlot, Token, TokenList, TokenStore};
+use texyon_io_base::InputHandle;
+
 use crate::base::units::{
     FontId, MemIdx, MemPtr, PoolPos, PrimNum, RawPtr, SavePtr, Scaled, StrNumber,
 };
 use crate::build::hyphenation::{BIGGEST_LANG, HYPH_PRIME, TRIE_OP_SIZE, TrieOp, TriePtr};
 use crate::engine::{POOL_FREE, STRINGS_FREE};
-use crate::ffi::bridge::{
-    FileFormat, input_open, input_read, output_close, output_open, output_write,
-};
-use crate::files::io::{input_close, make_name_string, pack_job_name};
+use crate::files::io::{make_name_string, pack_job_name};
+use crate::files::output_file::OutputFile;
 use crate::fonts::tfm::{
     CharInfo, CharTag, ExtIdx, ExtRecipe, FontMetrics, FontParams, LigKernAction, LigKernIdx,
     LigKernStep, LigOp, TfmMetrics,
@@ -523,7 +524,7 @@ trait FmtStream {
 }
 
 struct Dump {
-    handle: usize,
+    file: OutputFile,
     buf: Vec<u8>,
 }
 
@@ -539,24 +540,22 @@ impl FmtStream for Dump {
         for &x in v.iter() {
             x.put(&mut self.buf);
         }
-        if !output_write(self.handle, &self.buf) {
-            return Err(Abort::Internal("could not write format file data"));
-        }
+        self.file.extend(&self.buf);
         Ok(())
     }
 }
 
 struct Undump {
-    handle: usize,
+    file: InputHandle,
     buf: Box<[u8]>,
 }
 
 impl Undump {
     const CHUNK: usize = 1 << 16;
 
-    fn new(handle: usize) -> Undump {
+    fn new(file: InputHandle) -> Undump {
         Undump {
-            handle,
+            file,
             buf: vec![0; Self::CHUNK].into_boxed_slice(),
         }
     }
@@ -568,7 +567,7 @@ impl FmtStream for Undump {
     fn items<T: FmtItem>(&mut self, v: &mut [T]) -> Result<(), Abort> {
         for chunk in v.chunks_mut(Self::CHUNK / T::SIZE) {
             let bytes = &mut self.buf[..chunk.len() * T::SIZE];
-            if !input_read(self.handle, bytes) {
+            if self.file.read_exact(bytes).is_err() {
                 return Err(Abort::Internal("could not read format file data"));
             }
             for (x, b) in chunk.iter_mut().zip(bytes.chunks(T::SIZE)) {
@@ -619,10 +618,9 @@ pub(crate) fn store_fmt_file(st: &mut EngineState) -> Result<(), Abort> {
     st.strings.format_ident = st.strings.make_string()?;
     let path = pack_job_name(st, ".fmt")?;
 
-    let handle = output_open(&path, false);
-    if handle == INVALID_HANDLE {
+    let Some(file) = OutputFile::create(&mut st.io, &path) else {
         return Err(Abort::Internal("cannot open format output file"));
-    }
+    };
 
     print_nl(st, "Beginning to dump on file ");
     let name_string = make_name_string(st, &path)?;
@@ -638,22 +636,23 @@ pub(crate) fn store_fmt_file(st: &mut EngineState) -> Result<(), Abort> {
     }
 
     let mut dump = Dump {
-        handle,
+        file,
         buf: Vec::new(),
     };
     format_file(&mut dump, st)?;
     st.eqtb.set_int_par(IntPar::TracingStats, 0);
-    output_close(handle);
+    if !dump.file.publish(&mut st.io) {
+        return Err(Abort::Internal("could not write format file data"));
+    }
     Ok(())
 }
 
 pub fn load_fmt_file(st: &mut EngineState, dump_name: &str) -> Result<(), Abort> {
     let loc = st.input.cur_input.loc;
 
-    let handle = input_open(dump_name.as_bytes(), FileFormat::Format, false);
-    if handle == INVALID_HANDLE {
+    let Some(file) = st.io.open_format(dump_name) else {
         return Err(Abort::Internal("cannot open the format file"));
-    }
+    };
 
     st.input.cur_input.loc = loc;
 
@@ -665,9 +664,10 @@ pub fn load_fmt_file(st: &mut EngineState, dump_name: &str) -> Result<(), Abort>
         st.mem.data = JournaledVec::default();
     }
 
-    format_file(&mut Undump::new(handle), st)?;
+    let mut undump = Undump::new(file);
+    format_file(&mut undump, st)?;
 
-    if input_close(handle) {
+    if st.io.close_format(undump.file) {
         return Err(Abort::Internal(
             "serious internal error closing the format file",
         ));
@@ -1436,7 +1436,7 @@ mod tests {
         }
     }
 
-    fn font_state() -> EngineState {
+    fn font_state() -> EngineState<'static> {
         let mut st = EngineState::default();
         st.shipout.selector = Selector::NoPrint;
         st.eqtb.alloc_tables();

@@ -13,7 +13,6 @@ use crate::base::consts::{CLOSED, JUST_OPEN, NORMAL};
 use crate::base::params::IntPar;
 use crate::base::token::{Build, TokCursor, Token, TokenList};
 use crate::base::units::{BufPos, PoolPos, StrNumber};
-use crate::ffi::bridge::output_flush;
 use crate::files::io::{FileSlot, input_slot_line, u_close};
 use crate::memory::mem::MemState;
 use crate::memory::node::{NodePtr, PseudoFileNode, PseudoLineNode, PseudoWord};
@@ -502,7 +501,7 @@ pub(crate) fn pseudo_start(st: &mut EngineState) -> Result<(), Abort> {
         st.input.cur_input.name = InputName::Pseudo { traced: true };
         print(st, "( ");
         st.input.open_parens += 1;
-        output_flush(st.shipout.rust_stdout);
+        st.io.terminal_flush();
     } else {
         st.input.cur_input.name = InputName::Pseudo { traced: false };
         st.input.cur_input.synctex_tag = 0;

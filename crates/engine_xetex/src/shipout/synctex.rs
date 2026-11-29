@@ -6,7 +6,7 @@ use super::{ONE_INCH, RuleDims, ShipoutState};
 use crate::base::consts::INVALID_HANDLE;
 use crate::base::params::IntPar;
 use crate::base::units::{MemAddr, MemPtr};
-use crate::ffi::bridge::{issue_error, issue_warning, output_close, output_open, output_write};
+use crate::files::engine_io::EngineIo;
 use crate::memory::mem::MemState;
 use crate::memory::node::{AnyNode, BoxNode, KernNode, MathNode, NodePtr};
 use crate::preview::sync_index::{PreviewSyncIndex, RecordKind};
@@ -34,7 +34,7 @@ impl EqtbState {
 }
 
 /// Bytes written (or that would be for the preview sink), -1 on failure.
-fn synctex_write(handle: usize, s: &str) -> i32 {
+fn synctex_write(io: &mut EngineIo<'_>, handle: usize, s: &str) -> i32 {
     let bytes = s.as_bytes();
     if bytes.is_empty() {
         return 0;
@@ -42,7 +42,7 @@ fn synctex_write(handle: usize, s: &str) -> i32 {
     if handle == PREVIEW_HANDLE {
         return i32::try_from(bytes.len()).unwrap_or(i32::MAX);
     }
-    if output_write(handle, bytes) {
+    if io.output_write(handle, bytes) {
         bytes.len() as i32
     } else {
         -1
@@ -50,75 +50,82 @@ fn synctex_write(handle: usize, s: &str) -> i32 {
 }
 
 impl SynctexCtxt {
-    fn abort(&mut self) {
+    fn abort(&mut self, io: &mut EngineIo<'_>) {
         if self.file != INVALID_HANDLE && self.file != PREVIEW_HANDLE {
-            output_close(self.file);
+            io.output_close(self.file);
             self.file = INVALID_HANDLE;
         }
         self.root_name = None;
         self.flags.off = true;
     }
 
-    fn record(&mut self, s: &str) -> bool {
-        let len = synctex_write(self.file, s);
+    fn record(&mut self, io: &mut EngineIo<'_>, s: &str) -> bool {
+        let len = synctex_write(io, self.file, s);
         if len > 0 {
             self.total_length += len;
             true
         } else {
-            self.abort();
+            self.abort(io);
             false
         }
     }
 
     /// Like [`record`] but restarting the running length (anchors and the preamble).
-    fn record_restart(&mut self, s: &str) -> bool {
-        let len = synctex_write(self.file, s);
+    fn record_restart(&mut self, io: &mut EngineIo<'_>, s: &str) -> bool {
+        let len = synctex_write(io, self.file, s);
         if len > 0 {
             self.total_length = len;
             true
         } else {
-            self.abort();
+            self.abort(io);
             false
         }
     }
 
-    fn record_anchor(&mut self) -> bool {
-        let ok = self.record_restart(&format!("!{}\n", self.total_length));
+    fn record_anchor(&mut self, io: &mut EngineIo<'_>) -> bool {
+        let ok = self.record_restart(io, &format!("!{}\n", self.total_length));
         if ok {
             self.count += 1;
         }
         ok
     }
 
-    fn record_input(&mut self, tag: i32, name: &[u8]) -> bool {
+    fn record_input(&mut self, io: &mut EngineIo<'_>, tag: i32, name: &[u8]) -> bool {
         let name = String::from_utf8_lossy(name);
         if let Some(index) = &mut self.preview_index {
             index.register_name(tag, name.to_string());
         }
-        self.record(&format!("Input:{tag}:{name}\n"))
+        self.record(io, &format!("Input:{tag}:{name}\n"))
     }
 
-    fn record_postamble(&mut self) -> bool {
-        let ok = self.record_anchor()
-            && self.record("Postamble:\n")
-            && self.record(&format!("Count:{}\n", self.count))
-            && self.record_anchor()
-            && self.record("Post scriptum:\n");
+    fn record_postamble(&mut self, io: &mut EngineIo<'_>) -> bool {
+        let ok = self.record_anchor(io)
+            && self.record(io, "Postamble:\n")
+            && self.record(io, &format!("Count:{}\n", self.count))
+            && self.record_anchor(io)
+            && self.record(io, "Post scriptum:\n");
         if !ok {
-            self.abort();
+            self.abort(io);
         }
         ok
     }
 
-    fn record_sheet(&mut self, brace: char, sheet: i32) {
-        if self.record_anchor() && self.record(&format!("{brace}{sheet}\n")) {
+    fn record_sheet(&mut self, io: &mut EngineIo<'_>, brace: char, sheet: i32) {
+        if self.record_anchor(io) && self.record(io, &format!("{brace}{sheet}\n")) {
             self.count += 1;
         } else {
-            self.abort();
+            self.abort(io);
         }
     }
 
-    fn record_node(&mut self, kind: char, tag: i32, line: i32, dims: &[i32]) {
+    fn record_node(
+        &mut self,
+        io: &mut EngineIo<'_>,
+        kind: char,
+        tag: i32,
+        line: i32,
+        dims: &[i32],
+    ) {
         if let (Some(index), Some(kind)) = (&mut self.preview_index, RecordKind::from_prefix(kind))
         {
             index.record(kind, [tag, line, self.curh, self.curv], dims);
@@ -138,18 +145,25 @@ impl SynctexCtxt {
             let _ = write!(s, "{sep}{}", d / unit);
         }
         s.push('\n');
-        let len = synctex_write(self.file, &s);
+        let len = synctex_write(io, self.file, &s);
         self.lastv = self.curv;
         if len > 0 {
             self.total_length += len;
             self.count += 1;
         } else {
-            self.abort();
+            self.abort(io);
         }
     }
 
-    fn record_box(&mut self, mem: &MemState, kind: char, b: NodePtr<BoxNode>) {
+    fn record_box(
+        &mut self,
+        io: &mut EngineIo<'_>,
+        mem: &MemState,
+        kind: char,
+        b: NodePtr<BoxNode>,
+    ) {
         self.record_node(
+            io,
             kind,
             mem[b].sync.tag,
             mem[b].sync.line,
@@ -157,8 +171,9 @@ impl SynctexCtxt {
         );
     }
 
-    fn record_kern(&mut self, mem: &MemState, kern: NodePtr<KernNode>) {
+    fn record_kern(&mut self, io: &mut EngineIo<'_>, mem: &MemState, kern: NodePtr<KernNode>) {
         self.record_node(
+            io,
             'k',
             mem[kern].sync.tag,
             mem[kern].sync.line,
@@ -166,7 +181,12 @@ impl SynctexCtxt {
         );
     }
 
-    fn synctex_dot_open(&mut self, eqtb: &EqtbState, job_name: &[u8]) -> usize {
+    fn synctex_dot_open(
+        &mut self,
+        io: &mut EngineIo<'_>,
+        eqtb: &EqtbState,
+        job_name: &[u8],
+    ) -> usize {
         if self.flags.off || !eqtb.synctex_enabled() {
             return INVALID_HANDLE;
         }
@@ -179,19 +199,19 @@ impl SynctexCtxt {
         } else {
             let mut name = job_name.to_vec();
             if name.is_empty() {
-                self.abort();
+                self.abort(io);
                 return INVALID_HANDLE;
             }
             name.extend_from_slice(b".synctex.gz");
-            self.file = output_open(&name, true);
+            self.file = io.output_open(&name, true);
             if self.file == INVALID_HANDLE {
-                self.abort();
+                self.abort(io);
                 return INVALID_HANDLE;
             }
         }
 
-        if !self.record_restart(&format!("SyncTeX Version:{SYNCTEX_VERSION}\n")) {
-            self.abort();
+        if !self.record_restart(io, &format!("SyncTeX Version:{SYNCTEX_VERSION}\n")) {
+            self.abort(io);
             return INVALID_HANDLE;
         }
         if self.magnification == 0 {
@@ -199,28 +219,33 @@ impl SynctexCtxt {
         }
         self.unit = 1;
         if let Some(root_name) = self.root_name.take() {
-            self.record_input(1, &root_name);
+            self.record_input(io, 1, &root_name);
         }
         self.count = 0;
         self.file
     }
 
-    fn synctex_prepare_content(&mut self, eqtb: &EqtbState, job_name: &[u8]) -> usize {
+    fn synctex_prepare_content(
+        &mut self,
+        io: &mut EngineIo<'_>,
+        eqtb: &EqtbState,
+        job_name: &[u8],
+    ) -> usize {
         if self.flags.content_ready {
             return self.file;
         }
-        if self.synctex_dot_open(eqtb, job_name) != INVALID_HANDLE
-            && self.record_settings()
-            && self.record("Content:\n")
+        if self.synctex_dot_open(io, eqtb, job_name) != INVALID_HANDLE
+            && self.record_settings(io)
+            && self.record(io, "Content:\n")
         {
             self.flags.content_ready = true;
             return self.file;
         }
-        self.abort();
+        self.abort(io);
         INVALID_HANDLE
     }
 
-    fn record_settings(&mut self) -> bool {
+    fn record_settings(&mut self, io: &mut EngineIo<'_>) -> bool {
         if self.file == INVALID_HANDLE {
             return true;
         }
@@ -228,7 +253,7 @@ impl SynctexCtxt {
             "Output:pdf\nMagnification:{}\nUnit:{}\nX Offset:0\nY Offset:0\n",
             self.magnification, self.unit
         );
-        self.record(&s)
+        self.record(io, &s)
     }
 }
 
@@ -265,13 +290,13 @@ pub fn synctex_init_command(st: &mut EngineState) {
 pub fn synctex_terminate(st: &mut EngineState) {
     let synctex = &mut st.synctex;
     if synctex.file != INVALID_HANDLE {
-        synctex.record_postamble();
+        synctex.record_postamble(&mut st.io);
         if synctex.file != PREVIEW_HANDLE {
-            output_close(synctex.file);
+            st.io.output_close(synctex.file);
         }
         synctex.file = INVALID_HANDLE;
     }
-    synctex.abort();
+    synctex.abort(&mut st.io);
 }
 
 pub fn synctex_start_input(st: &mut EngineState, job_name: &[u8], current_name: &[u8]) {
@@ -301,9 +326,9 @@ pub fn synctex_start_input(st: &mut EngineState, job_name: &[u8], current_name: 
     }
 
     if synctex.file != INVALID_HANDLE
-        || synctex.synctex_dot_open(&st.eqtb, job_name) != INVALID_HANDLE
+        || synctex.synctex_dot_open(&mut st.io, &st.eqtb, job_name) != INVALID_HANDLE
     {
-        synctex.record_input(tag, current_name);
+        synctex.record_input(&mut st.io, tag, current_name);
     }
 }
 
@@ -313,7 +338,9 @@ pub fn synctex_sheet(st: &mut EngineState, mag: i32, job_name: &[u8]) {
     if synctex.flags.off {
         if st.eqtb.synctex_enabled() && !synctex.flags.warn {
             synctex.flags.warn = true;
-            issue_warning("SyncTeX was disabled -- changing the value of \\synctex has no effect");
+            st.io.issue_warning(
+                "SyncTeX was disabled -- changing the value of \\synctex has no effect",
+            );
         }
         return;
     }
@@ -323,8 +350,8 @@ pub fn synctex_sheet(st: &mut EngineState, mag: i32, job_name: &[u8]) {
     if total_pages == 0 && mag > 0 {
         synctex.magnification = mag;
     }
-    if synctex.synctex_prepare_content(&st.eqtb, job_name) != INVALID_HANDLE {
-        synctex.record_sheet('{', total_pages + 1);
+    if synctex.synctex_prepare_content(&mut st.io, &st.eqtb, job_name) != INVALID_HANDLE {
+        synctex.record_sheet(&mut st.io, '{', total_pages + 1);
     }
 }
 
@@ -333,7 +360,7 @@ pub fn synctex_teehs(st: &mut EngineState) {
     if synctex.flags.off || synctex.file == INVALID_HANDLE {
         return;
     }
-    synctex.record_sheet('}', st.shipout.total_pages);
+    synctex.record_sheet(&mut st.io, '}', st.shipout.total_pages);
     if let Some(index) = &mut synctex.preview_index {
         index.end_page();
     }
@@ -364,7 +391,7 @@ pub fn synctex_vlist(st: &mut EngineState, this_box: NodePtr<BoxNode>) {
     }
     enter_box(st, this_box);
     st.synctex.flags.not_void = true;
-    st.synctex.record_box(&st.mem, '[', this_box);
+    st.synctex.record_box(&mut st.io, &st.mem, '[', this_box);
 }
 
 pub fn synctex_tsilv(st: &mut EngineState, this_box: NodePtr<BoxNode>) {
@@ -375,7 +402,7 @@ pub fn synctex_tsilv(st: &mut EngineState, this_box: NodePtr<BoxNode>) {
     if let Some(index) = &mut st.synctex.preview_index {
         index.close(RecordKind::VBoxEnd);
     }
-    st.synctex.record("]\n");
+    st.synctex.record(&mut st.io, "]\n");
 }
 
 pub fn synctex_void_vlist(st: &mut EngineState, p: NodePtr<BoxNode>) {
@@ -383,7 +410,7 @@ pub fn synctex_void_vlist(st: &mut EngineState, p: NodePtr<BoxNode>) {
         return;
     }
     enter_box(st, p);
-    st.synctex.record_box(&st.mem, 'v', p);
+    st.synctex.record_box(&mut st.io, &st.mem, 'v', p);
 }
 
 pub fn synctex_hlist(st: &mut EngineState, this_box: NodePtr<BoxNode>) {
@@ -392,7 +419,7 @@ pub fn synctex_hlist(st: &mut EngineState, this_box: NodePtr<BoxNode>) {
     }
     enter_box(st, this_box);
     st.synctex.flags.not_void = true;
-    st.synctex.record_box(&st.mem, '(', this_box);
+    st.synctex.record_box(&mut st.io, &st.mem, '(', this_box);
 }
 
 pub fn synctex_tsilh(st: &mut EngineState, this_box: NodePtr<BoxNode>) {
@@ -403,7 +430,7 @@ pub fn synctex_tsilh(st: &mut EngineState, this_box: NodePtr<BoxNode>) {
     if let Some(index) = &mut st.synctex.preview_index {
         index.close(RecordKind::HBoxEnd);
     }
-    if st.synctex.record(")\n") {
+    if st.synctex.record(&mut st.io, ")\n") {
         st.synctex.count += 1;
     }
 }
@@ -414,7 +441,7 @@ fn synctex_ignored(st: &EngineState, tag: i32, line: i32) -> bool {
 
 fn flush_deferred_kern(st: &mut EngineState) {
     if let Some(kern) = st.synctex.deferred_kern {
-        st.synctex.record_kern(&st.mem, kern);
+        st.synctex.record_kern(&mut st.io, &st.mem, kern);
     }
 }
 
@@ -431,7 +458,7 @@ pub fn synctex_void_hlist(st: &mut EngineState, p: NodePtr<BoxNode>) {
     }
     flush_deferred_kern(st);
     enter_node(st, p, tag, line);
-    st.synctex.record_box(&st.mem, 'h', p);
+    st.synctex.record_box(&mut st.io, &st.mem, 'h', p);
 }
 
 pub fn synctex_math(st: &mut EngineState, p: NodePtr<MathNode>) {
@@ -444,7 +471,7 @@ pub fn synctex_math(st: &mut EngineState, p: NodePtr<MathNode>) {
         flush_deferred_kern(st);
     }
     enter_node(st, p, tag, line);
-    st.synctex.record_node('$', tag, line, &[]);
+    st.synctex.record_node(&mut st.io, '$', tag, line, &[]);
 }
 
 /// The one polymorphic entry: `hlist_out` may have retyped a glue node to a
@@ -462,7 +489,7 @@ pub fn synctex_horizontal_rule_or_glue(
         Ok(AnyNode::Glue(g)) => (st.mem[g].sync.tag, st.mem[g].sync.line),
         Ok(AnyNode::Kern(k)) => (st.mem[k].sync.tag, st.mem[k].sync.line),
         _ => {
-            issue_error(&format!(
+            st.io.issue_error(&format!(
                 "unknown node type {} in SyncTeX",
                 st.mem.type_code(p)
             ));
@@ -476,13 +503,14 @@ pub fn synctex_horizontal_rule_or_glue(
     let synctex = &mut st.synctex;
     match (node, rule) {
         (Ok(AnyNode::Rule(_)), Some(rule)) => synctex.record_node(
+            &mut st.io,
             'r',
             tag,
             line,
             &[rule.wd.raw(), rule.ht.raw(), rule.dp.raw()],
         ),
-        (Ok(AnyNode::Glue(_)), _) => synctex.record_node('g', tag, line, &[]),
-        (Ok(AnyNode::Kern(k)), _) => synctex.record_kern(&st.mem, k),
+        (Ok(AnyNode::Glue(_)), _) => synctex.record_node(&mut st.io, 'g', tag, line, &[]),
+        (Ok(AnyNode::Kern(k)), _) => synctex.record_kern(&mut st.io, &st.mem, k),
         _ => {}
     }
 }
@@ -506,7 +534,7 @@ pub fn synctex_kern(st: &mut EngineState, p: NodePtr<KernNode>, this_box: NodePt
         synctex.deferred_kern = Some(p);
     } else {
         synctex.deferred_kern = None;
-        synctex.record_kern(&st.mem, p);
+        synctex.record_kern(&mut st.io, &st.mem, p);
     }
 }
 
@@ -535,12 +563,12 @@ pub fn synctex_current(st: &mut EngineState) {
         curh / unit,
         curv / unit
     );
-    let len = synctex_write(synctex.file, &s);
+    let len = synctex_write(&mut st.io, synctex.file, &s);
     synctex.lastv = curv;
     if len > 0 {
         synctex.total_length += len;
     } else {
-        synctex.abort();
+        synctex.abort(&mut st.io);
     }
 }
 

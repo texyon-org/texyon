@@ -861,7 +861,7 @@ mod tests {
 
     const BOX_12: BoxContext = BoxContext::Shift(Scaled::from_raw(12));
 
-    fn state() -> EngineState {
+    fn state() -> EngineState<'static> {
         let mut st = EngineState::default();
         st.strings.str_pool = vec![0; 16];
         st.strings.str_start = vec![PoolPos::ZERO; 8];

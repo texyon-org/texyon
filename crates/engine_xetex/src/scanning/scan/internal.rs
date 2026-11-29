@@ -479,7 +479,7 @@ fn fetch_last_item_int(st: &mut EngineState, m: LastItemCode) -> Result<i32, Abo
         LastItemCode::PdfLastYPos => st.shipout.pdf_last_y_pos,
         LastItemCode::XetexPdfPageCount => {
             let name = scan_name_path(st)?;
-            count_pdf_file_pages_named(&name)?
+            count_pdf_file_pages_named(&mut st.io, &name)?
         }
         LastItemCode::CurrentGroupLevel => i32::from(st.save_stack.cur_level) - 1,
         LastItemCode::CurrentGroupType => st.save_stack.cur_group as i32,
