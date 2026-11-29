@@ -91,11 +91,6 @@ impl<P: ResourceProvider, B: Backend> PreviewPipeline<P, B> {
         self.last_document.as_ref()
     }
 
-    /// The client never received `pages` of the last frame, so the next one sends them again.
-    pub fn mark_undelivered(&mut self, pages: impl IntoIterator<Item = usize>) {
-        self.publisher.mark_undelivered(pages);
-    }
-
     /// Transactional server-side viewer belief.
     pub fn publisher(&self) -> &PreviewPublisher {
         &self.publisher

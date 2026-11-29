@@ -1535,16 +1535,17 @@ impl SessionHost for InlineSources {
     }
 }
 
-/// A plain TeX session over `root` whose sources all arrive inline.
+/// A plain TeX session over `root` whose sources all arrive inline, drawing pixels when `raster`.
 fn plain_session(
     root: &std::path::Path,
+    raster: bool,
 ) -> PreviewSession<ClassicResources, NullBackend, InlineSources> {
     PreviewSession::new(
         SessionConfig {
             engine: EnginePreviewConfig::new("plain.fmt"),
             root: DocumentRoot::new(root).unwrap(),
             primary: "main.tex".into(),
-            raster: false,
+            raster,
             patches: false,
             limits: ProtocolLimits::default(),
         },
@@ -1562,7 +1563,7 @@ fn plain_session(
 /// transcript and whether it asked for another.
 fn compile_then_full_pass(text: &str) -> (String, bool) {
     let temp = tempfile::tempdir().unwrap();
-    let mut session = plain_session(temp.path());
+    let mut session = plain_session(temp.path(), false);
     session
         .compile(
             [("main.tex".to_owned(), 1)].into(),
@@ -1631,7 +1632,7 @@ fn fresh_report(
     Vec<texyon_preview_protocol::session::Diagnostic>,
 ) {
     let temp = tempfile::tempdir().unwrap();
-    let mut session = plain_session(temp.path());
+    let mut session = plain_session(temp.path(), false);
     let report = protocol_compile(&mut session, 1, text);
     session.finish().unwrap();
     assert_eq!(report.log.keep, 0);
@@ -1670,7 +1671,7 @@ fn resumed_runs_patch_the_transcript_and_diagnostics_exactly() {
     let fresh: Vec<_> = texts.iter().map(|text| fresh_report(text)).collect();
 
     let temp = tempfile::tempdir().unwrap();
-    let mut session = plain_session(temp.path());
+    let mut session = plain_session(temp.path(), false);
     let mut log = Vec::new();
     let mut diagnostics = Vec::new();
     for (revision, (text, (want_log, want_diagnostics))) in texts.iter().zip(&fresh).enumerate() {
@@ -1713,7 +1714,7 @@ fn transcript_and_diagnostics_patch_what_the_session_last_sent() {
     );
 
     let temp = tempfile::tempdir().unwrap();
-    let mut session = plain_session(temp.path());
+    let mut session = plain_session(temp.path(), false);
     let first = protocol_compile(&mut session, 1, clean);
     let mut log = patched(&[], &first.log);
     let mut diagnostics = patched(&[], &first.diagnostics);
@@ -1742,7 +1743,7 @@ fn page_info_holds_the_added_and_changed_pages() {
     let _serial = session_test_lock();
     util::set_test_root();
     let temp = tempfile::tempdir().unwrap();
-    let mut session = plain_session(temp.path());
+    let mut session = plain_session(temp.path(), false);
     let pages = |report: &CompileReport<InlineBytes>| {
         (
             report.page_count,
@@ -1776,6 +1777,38 @@ fn page_info_holds_the_added_and_changed_pages() {
     assert_eq!(pages(&three), (3, vec![2]));
     let one = protocol_compile(&mut session, 5, "A\\bye\n");
     assert_eq!(pages(&one), (1, vec![]));
+    session.finish().unwrap();
+}
+
+#[test]
+fn a_failed_raster_still_delivers_the_report() {
+    let _serial = session_test_lock();
+    util::set_test_root();
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = plain_session(temp.path(), true);
+    let compile = |session: &mut PreviewSession<_, _, _>, revision: u64, text: &str| {
+        let request = SessionRequest::Compile {
+            files: [("main.tex".to_owned(), revision)].into(),
+            edits: Default::default(),
+            texts: [("main.tex".to_owned(), text.to_owned())].into(),
+            viewport: Some((0, 1)),
+            scale: Some(1.0),
+        };
+        match handle::<_, _, _, InlineBytes>(session, request) {
+            Response::Compiled(report) => *report,
+            other => panic!("expected a compile report, got {other:?}"),
+        }
+    };
+
+    let first = compile(&mut session, 1, "A\\vfill\\eject\nB\\bye\n");
+    assert_eq!(first.changed, [0, 1]);
+    assert!(first.rasters.is_empty());
+    assert_eq!(
+        first.messages,
+        ["could not draw the pages: render backend failed: this backend cannot rasterize"]
+    );
+    let edited = compile(&mut session, 2, "A\\vfill\\eject\nC\\bye\n");
+    assert_eq!(edited.changed, [1]);
     session.finish().unwrap();
 }
 

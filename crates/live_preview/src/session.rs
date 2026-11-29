@@ -629,15 +629,12 @@ impl<P: ResourceProvider + 'static, B: Backend + 'static, H: SessionHost> Previe
         let changed_indices: Vec<usize> = changed.iter().map(|page| page.page_index).collect();
 
         let (rasters, raster_ms) = if published {
-            match self.rasterize_changed(&changed_indices) {
-                Ok(drawn) => drawn,
-                Err(error) => {
-                    self.processor
-                        .pipeline_mut()
-                        .mark_undelivered(changed_indices);
-                    return Err(error);
-                }
-            }
+            // The frame is published, so report it and let the viewer ask for its stale pages again.
+            self.rasterize_changed(&changed_indices)
+                .unwrap_or_else(|error| {
+                    messages.push(format!("{error:#}"));
+                    (Vec::new(), 0.0)
+                })
         } else {
             (Vec::new(), 0.0)
         };

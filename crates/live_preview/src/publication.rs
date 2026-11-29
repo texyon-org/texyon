@@ -1,8 +1,4 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fmt,
-    sync::Arc,
-};
+use std::{collections::BTreeMap, fmt, sync::Arc};
 
 use texyon_preview_protocol::{OperationMetrics, UpdateOutcome};
 use texyon_preview_render::{PageSvg, PageVisual};
@@ -89,8 +85,6 @@ pub struct PageBelief {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ClientBelief {
     pages: Vec<PageBelief>,
-    /// Pages whose frame was published but never reached the client.
-    undelivered: BTreeSet<usize>,
     source_revision: Option<SourceRevision>,
     outcome: Option<UpdateOutcome>,
 }
@@ -111,9 +105,7 @@ impl ClientBelief {
             .iter()
             .enumerate()
             .filter_map(|(index, visual)| {
-                (self.undelivered.contains(&index)
-                    || self.pages.get(index).map(|page| &page.visual) != Some(visual))
-                .then_some(index)
+                (self.pages.get(index).map(|page| &page.visual) != Some(visual)).then_some(index)
             })
             .collect()
     }
@@ -130,7 +122,6 @@ impl ClientBelief {
                 Some(slot) => *slot = belief,
                 None => self.pages.push(belief),
             }
-            self.undelivered.remove(&page.page_index);
         }
         self.pages.truncate(patch.page_count);
         self.source_revision = Some(patch.source_revision);
@@ -259,11 +250,6 @@ impl PreviewPublisher {
         Ok(frame_id)
     }
 
-    /// The client never received `pages` of the last frame, so the next one sends them again.
-    pub fn mark_undelivered(&mut self, pages: impl IntoIterator<Item = usize>) {
-        self.belief.undelivered.extend(pages);
-    }
-
     /// Republish every retained payload after a client loses its local state.
     pub fn resync<S: FrameSink>(
         &mut self,
@@ -300,7 +286,6 @@ impl PreviewPublisher {
             removed: Vec::new(),
         };
         sink.publish(&patch).map_err(PublicationError::Sink)?;
-        self.belief.undelivered.clear();
         self.last_frame_id = frame_id;
         Ok(frame_id)
     }
@@ -468,36 +453,6 @@ mod tests {
                 (visual(2), "b".to_owned()),
                 (visual(3), "c".to_owned()),
             ]
-        );
-    }
-
-    #[test]
-    fn an_undelivered_page_is_sent_again_once() {
-        let mut publisher = PreviewPublisher::new();
-        let mut sink = RecordingSink::default();
-        let mut publish = |publisher: &mut PreviewPublisher, rendered: Vec<PageSvg>| {
-            publisher
-                .publish(
-                    &mut sink,
-                    header(SourceRevision::ZERO, RequestSeq::ZERO),
-                    &[visual(1), visual(2)],
-                    false,
-                    rendered,
-                )
-                .map(|_| ())
-        };
-        publish(&mut publisher, vec![svg(0, "a"), svg(1, "b")]).unwrap();
-        publisher.mark_undelivered([1]);
-        assert_eq!(
-            publisher.belief().changed_pages(&[visual(1), visual(2)]),
-            vec![1]
-        );
-        publish(&mut publisher, vec![svg(1, "b")]).unwrap();
-        assert!(
-            publisher
-                .belief()
-                .changed_pages(&[visual(1), visual(2)])
-                .is_empty()
         );
     }
 
