@@ -31,7 +31,8 @@ class PreviewPanel {
   }
 
   reveal() {
-    if (!this.disposed) this.panel.reveal(vscode.ViewColumn.Beside, true);
+    // No column, so a panel moved to another group or window stays there.
+    if (!this.disposed && !this.panel.visible) this.panel.reveal(undefined, true);
   }
 
   dispose() {
