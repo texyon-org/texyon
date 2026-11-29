@@ -22,8 +22,8 @@ they share, and they reach it and each other through `super::`.
 - `fonts.rs` with `fonts/`: TFM and native fonts, OpenType MATH.
 - `shipout.rs` with `shipout/`: DVI/XDV output, SyncTeX, pictures.
 - `print.rs` with `print/`: printing, errors, diagnostics, `\show...`.
-- `files/`: file I/O and names, the file-info primitives, formats.
-- `ffi/`: the bridge to the host and the C libraries (TECkit, ICU, the C clock).
+- `files/`: the host (`EngineIo`), file I/O and names, the file-info primitives, formats.
+- `ffi/`: the C libraries (TECkit, ICU, the C clock).
 - `preview/`: the resident session, checkpoints, replay sources, the sync index.
 - `engine.rs` (init, run, teardown) and `state.rs` (`EngineState`, `ConfigState`).
 
@@ -229,17 +229,24 @@ see each other through `pub(super)`.
 
 Crate and C boundaries:
 
-- `ffi/bridge.rs` is the engine's I/O over the run's `CoreBridgeState` (files,
-  diagnostics, shell escape, MD5, abort message), calling bridge-core's Rust
-  methods with byte-slice names. Replay sources answer first. A run installs
-  its state with `bridge::enter(api)`, a scope that holds the exclusive borrow
-  and backs the one static pointer `with_bridge` reads. bridge-core's C global
-  state (`ttbc_global_engine_enter`) is set only around calls into C that do
-  their own I/O, which are the pdf_io picture probes (`bridge::with_c_io`).
+- `EngineState<'h>` holds `io: EngineIo<'h>` (`files/engine_io.rs`), which is not
+  checkpointed: bridge-core's `CoreBridgeState` over the host (files, diagnostics,
+  shell escape, MD5), the terminal, and in the preview the running operation's
+  replay sources and fence controller, which answer first. A batch run borrows the
+  CLI's host for the pass (`'h`), a resident session owns it (`'static`).
+  bridge-core's C global state (`ttbc_global_engine_enter`) is set only around
+  calls into C that do their own I/O, which are the pdf_io picture probes
+  (`EngineIo::with_c_io`).
+- Inputs are read whole at open (`files/input_file.rs`). The transcript, the
+  `\openout` streams and the XDV are `OutputFile`s (`files/output_file.rs`): bytes
+  the engine holds, shared with the checkpoints taken while the file was open, each
+  keeping its own length, so a restore cuts them back. They reach the host empty at
+  open (TeX truncates), whole at close, and as they stand at the end of every
+  resident operation. Written files are read back through the host's `MemoryIo`.
 - Fonts and shaping go straight to `texyon_xetex_layout`'s Rust API:
   `Font`, `LayoutEngine` (`state::FontEngineHandle`), `FontManager`, the
-  glyph-box and protrusion caches. Loading a font file takes the run's
-  `CoreBridgeState` (`with_bridge`). That crate has no C API. `fonts/ot_math.rs`
+  glyph-box and protrusion caches. Loading a font file takes the engine's
+  `CoreBridgeState` (`EngineIo::bridge`). That crate has no C API. `fonts/ot_math.rs`
   reads the MATH table through `LayoutEngine::ot_math()`, bridge-harfbuzz's
   safe `ot::Math`.
 - `extern "C"` remains only for real C: `ffi/teckit_icu.rs` (TECkit converters, ICU
@@ -250,8 +257,7 @@ Crate and C boundaries:
   source-special names) and become C strings only at those calls.
 - Raw pointers stay in those modules. Elsewhere `unsafe` is limited to
   plain-data byte views (`memory/mem_types.rs`, `state.rs`, `files/format_io.rs`),
-  the bridge pointer and `strerror` (`ffi/bridge.rs`), the C time calls (`ffi/clock.rs`) and the preview
-  controller's pointers (`preview/session.rs`). Every block has a `// SAFETY:` comment
+  `strerror` (`files/engine_io.rs`) and the C time calls (`ffi/clock.rs`). Every block has a `// SAFETY:` comment
   (`clippy::undocumented_unsafe_blocks` is clean). The
   engine proper prints and reports with Rust strings: `print(st, "...")`,
   `print_nl`, `print_esc` take a `&str`, bytes, a byte character or a

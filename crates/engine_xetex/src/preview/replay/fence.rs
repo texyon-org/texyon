@@ -28,11 +28,7 @@ pub(crate) struct ReplayFence {
 }
 
 impl ReplayFence {
-    pub(crate) fn capture(
-        state: &EngineState,
-        snapshot: &SourceSnapshot,
-        resume_pending_command: bool,
-    ) -> Option<Self> {
+    pub(crate) fn capture(state: &EngineState, resume_pending_command: bool) -> Option<Self> {
         if state
             .input
             .read_file
@@ -42,7 +38,11 @@ impl ReplayFence {
             return None;
         }
         let shipout = &state.shipout;
-        let inputs = ReplayFenceInputs::capture(snapshot)?;
+        let replay = state.io.replay.as_ref()?;
+        let inputs = ReplayFenceInputs {
+            revision: replay.snapshot().revision(),
+            inputs: replay.checkpoint_inputs(),
+        };
         let mut slots = Vec::new();
         for (slot, input) in state.input.input_file.iter().enumerate() {
             match input {
@@ -70,7 +70,10 @@ impl ReplayFence {
     }
 
     pub(crate) fn restore_inputs(&self, state: &mut EngineState) -> bool {
-        if !adapter::restore_inputs(&self.inputs.inputs) {
+        let Some(replay) = &mut state.io.replay else {
+            return false;
+        };
+        if !replay.restore_inputs(&self.inputs.inputs) {
             return false;
         }
         state.input.input_file.fill_with(|| InputSlot::Empty);
@@ -81,7 +84,7 @@ impl ReplayFence {
                 }
                 InputSlotCheckpoint::Open { slot, file } => {
                     state.input.input_file[*slot] =
-                        InputSlot::Open(Box::new(InputFile::restore(file)));
+                        InputSlot::Open(Box::new(InputFile::restore(replay, file)));
                 }
             }
         }
@@ -109,13 +112,6 @@ struct ReplayFenceInputs {
 }
 
 impl ReplayFenceInputs {
-    fn capture(snapshot: &SourceSnapshot) -> Option<Self> {
-        Some(Self {
-            revision: snapshot.revision(),
-            inputs: adapter::checkpoint_inputs()?,
-        })
-    }
-
     /// Whether all consumed source constraints remain sound in `snapshot`.
     ///
     /// A source may change at or beyond its `seen` watermark, which the engine
@@ -150,6 +146,7 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
+    use super::adapter::ReplaySources;
     use super::*;
     use crate::base::units::BufPos;
     use crate::files::engine_io::FileFormat;
@@ -292,18 +289,24 @@ mod tests {
         assert!(!fence.is_eligible(&snapshot(2, b"PREFIX late text", b"child")));
     }
 
-    fn reader(handle: usize) -> InputFile {
-        let mut file = InputFile::open(&mut EngineState::default().io, handle).unwrap();
-        file.decoder = Decoder::Plain(Encoding::Utf8);
-        file
-    }
-
-    fn line_state(slots: usize) -> EngineState<'static> {
+    /// A state serving `snapshot`, with `slots` input slots.
+    fn serving(snapshot: SourceSnapshot, slots: usize) -> EngineState<'static> {
         let mut state = EngineState::default();
+        state.io.replay = Some(ReplaySources::new(snapshot, BTreeSet::new()));
         state.input.input_file.resize_with(slots, Default::default);
         state.input.buffer = InputBuffer(vec![0; 64]);
         state.input.buf_size = BufPos::from_raw(63);
         state
+    }
+
+    fn sources<'a>(state: &'a mut EngineState<'_>) -> &'a mut ReplaySources {
+        state.io.replay.as_mut().unwrap()
+    }
+
+    fn reader(state: &mut EngineState, handle: usize) -> InputFile {
+        let mut file = InputFile::open(&mut state.io, handle).unwrap();
+        file.decoder = Decoder::Plain(Encoding::Utf8);
+        file
     }
 
     fn line(state: &EngineState) -> Vec<i32> {
@@ -316,25 +319,20 @@ mod tests {
 
     #[test]
     fn complete_fence_recreates_open_input_state() {
-        let original = snapshot(1, b"abcdef", b"child");
-        let mut written = BTreeSet::new();
         let fence = {
-            let _guard = adapter::install(original.clone(), &mut written);
-            let mut file = reader(adapter::open_primary().unwrap());
+            let mut state = serving(snapshot(1, b"abcdef", b"child"), 2);
+            let handle = sources(&mut state).open_primary();
+            let mut file = reader(&mut state, handle);
             assert_eq!(file.getc(), i32::from(b'a'));
             assert_eq!(file.getc(), i32::from(b'b'));
             file.pending_lf = true;
-            file.sync();
-            let mut state = EngineState::default();
-            state.input.input_file.resize_with(2, Default::default);
+            file.sync(&mut state.io);
             state.input.input_file[1] = InputSlot::Open(Box::new(file));
-            ReplayFence::capture(&state, &original, true).unwrap()
+            ReplayFence::capture(&state, true).unwrap()
         };
         let edited = snapshot(2, b"abcdEF", b"child");
         assert!(fence.is_eligible(&edited));
-        let _guard = adapter::install(edited, &mut written);
-        let mut state = EngineState::default();
-        state.input.input_file.resize_with(2, Default::default);
+        let mut state = serving(edited, 2);
         assert!(fence.restore_inputs(&mut state));
         let InputSlot::Open(file) = &mut state.input.input_file[1] else {
             panic!("input slot was not restored")
@@ -346,32 +344,33 @@ mod tests {
 
     #[test]
     fn complete_fence_recreates_a_deep_open_input_stack() {
-        let original = nested_snapshot(1, b"EFgh");
-        let mut written = BTreeSet::new();
         let fence = {
-            let _guard = adapter::install(original.clone(), &mut written);
-            let mut main = reader(adapter::open_primary().unwrap());
-            let mut chapter = reader(adapter::open_named("chapter", FileFormat::Tex).unwrap());
-            let mut leaf = reader(adapter::open_named("parts/leaf", FileFormat::Tex).unwrap());
+            let mut state = serving(nested_snapshot(1, b"EFgh"), 4);
+            let handles = [
+                sources(&mut state).open_primary(),
+                sources(&mut state)
+                    .open_named("chapter", FileFormat::Tex)
+                    .unwrap(),
+                sources(&mut state)
+                    .open_named("parts/leaf", FileFormat::Tex)
+                    .unwrap(),
+            ];
+            let [mut main, mut chapter, mut leaf] =
+                handles.map(|handle| reader(&mut state, handle));
             assert_eq!(main.getc(), i32::from(b'A'));
             assert_eq!(chapter.getc(), i32::from(b'C'));
             assert_eq!(leaf.getc(), i32::from(b'E'));
             assert_eq!(leaf.getc(), i32::from(b'F'));
-
-            let mut state = EngineState::default();
-            state.input.input_file.resize_with(4, Default::default);
             for (slot, mut file) in [main, chapter, leaf].into_iter().enumerate() {
-                file.sync();
+                file.sync(&mut state.io);
                 state.input.input_file[slot + 1] = InputSlot::Open(Box::new(file));
             }
-            ReplayFence::capture(&state, &original, true).unwrap()
+            ReplayFence::capture(&state, true).unwrap()
         };
 
         let edited = nested_snapshot(2, b"EFGH");
         assert!(fence.is_eligible(&edited));
-        let _guard = adapter::install(edited, &mut written);
-        let mut restored = EngineState::default();
-        restored.input.input_file.resize_with(4, Default::default);
+        let mut restored = serving(edited, 4);
         assert!(fence.restore_inputs(&mut restored));
 
         let next = restored
@@ -389,24 +388,21 @@ mod tests {
 
     #[test]
     fn a_line_read_fences_exactly_the_line_and_its_terminator() {
-        let original = snapshot(1, b"ab\r\ncd\n", b"child");
-        let mut written = BTreeSet::new();
         let fence = {
-            let _guard = adapter::install(original.clone(), &mut written);
-            let mut state = line_state(2);
-            let mut file = reader(adapter::open_primary().unwrap());
+            let mut state = serving(snapshot(1, b"ab\r\ncd\n", b"child"), 2);
+            let handle = sources(&mut state).open_primary();
+            let mut file = reader(&mut state, handle);
             assert!(input_line(&mut state, &mut file).unwrap());
             assert_eq!(line(&state), chars("ab"));
             state.input.input_file[1] = InputSlot::Open(Box::new(file));
-            ReplayFence::capture(&state, &original, true).unwrap()
+            ReplayFence::capture(&state, true).unwrap()
         };
 
         // The CR ended the line, the LF after it is still unread.
         assert!(!fence.is_eligible(&snapshot(2, b"aX\r\ncd\n", b"child")));
         assert!(fence.is_eligible(&snapshot(2, b"ab\rXcd\n", b"child")));
 
-        let _guard = adapter::install(snapshot(2, b"ab\rXcd\n", b"child"), &mut written);
-        let mut state = line_state(2);
+        let mut state = serving(snapshot(2, b"ab\rXcd\n", b"child"), 2);
         assert!(fence.restore_inputs(&mut state));
         let InputSlot::Open(mut file) = std::mem::take(&mut state.input.input_file[1]) else {
             panic!("input slot was not restored")

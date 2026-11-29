@@ -89,7 +89,7 @@ pub(crate) fn finish_line(st: &mut EngineState) {
 
 fn close_read_file(st: &mut EngineState, m: usize) -> Result<(), Abort> {
     let slot = mem::take(&mut st.input.read_file[m]);
-    if u_close(slot) {
+    if u_close(&mut st.io, slot) {
         return Err(Abort::InputClose);
     }
     st.input.read_open[m] = CLOSED;

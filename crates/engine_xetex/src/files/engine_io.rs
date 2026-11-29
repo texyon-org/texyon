@@ -11,10 +11,8 @@ use texyon_bridge_core::{BridgeHost, CoreBridgeState, FoundAs, InputId, OutputId
 pub(crate) use texyon_bridge_core::{Diagnostic, FileFormat};
 use texyon_io_base::InputHandle;
 
-use crate::preview::replay::adapter::{
-    clear_last_path, close, get_size, holds_directory, is_mem, last_abspath, open_named,
-    open_primary, opened_last, read, record_written, seek,
-};
+use crate::preview::replay::adapter::{ReplaySources, is_mem};
+use crate::preview::session::FenceController;
 
 /// Longest absolute input path kept, including C's terminating NUL.
 const ABSPATH_CAPACITY: usize = 1024;
@@ -24,6 +22,10 @@ pub(crate) struct EngineIo<'h> {
     bridge: CoreBridgeState<'h>,
     /// The terminal, or 0 before it is opened.
     pub(crate) terminal: usize,
+    /// The preview's sources while one of its operations runs.
+    pub(crate) replay: Option<ReplaySources>,
+    /// The preview's fence capture while one of its operations runs.
+    pub(crate) fences: Option<Box<FenceController>>,
 }
 
 fn input_id(handle: usize) -> InputId {
@@ -48,6 +50,8 @@ impl<'h> EngineIo<'h> {
         EngineIo {
             bridge: CoreBridgeState::new(host),
             terminal: 0,
+            replay: None,
+            fences: None,
         }
     }
 
@@ -66,30 +70,35 @@ impl<'h> EngineIo<'h> {
     /// Opens input file `path`, or returns 0.
     pub(crate) fn input_open(&mut self, path: &[u8], format: FileFormat, is_gz: bool) -> usize {
         let path = String::from_utf8_lossy(path);
-        if let Some(handle) = open_named(&path, format) {
-            return handle;
+        if let Some(replay) = &mut self.replay {
+            if let Some(handle) = replay.open_named(&path, format) {
+                return handle;
+            }
+            replay.clear_last_path();
         }
-        clear_last_path();
         InputId::to_raw(self.bridge.input_open(&path, format, is_gz))
     }
 
     pub(crate) fn input_open_primary(&mut self) -> usize {
-        if let Some(handle) = open_primary() {
-            return handle;
+        if let Some(replay) = &mut self.replay {
+            return replay.open_primary();
         }
-        clear_last_path();
         InputId::to_raw(self.bridge.input_open_primary())
     }
 
     pub(crate) fn last_input_found(&self) -> FoundAs {
-        if opened_last() {
+        if self.replay.as_ref().is_some_and(ReplaySources::opened_last) {
             return FoundAs::Asked;
         }
         self.bridge.latest_input_found().clone()
     }
 
     pub(crate) fn last_input_abspath(&self) -> Vec<u8> {
-        if let Some(path) = last_abspath(ABSPATH_CAPACITY - 1) {
+        if let Some(path) = self
+            .replay
+            .as_ref()
+            .and_then(|replay| replay.last_abspath(ABSPATH_CAPACITY - 1))
+        {
             return path;
         }
         match self.bridge.latest_input_abspath() {
@@ -114,7 +123,11 @@ impl<'h> EngineIo<'h> {
     }
 
     pub(crate) fn input_get_size(&mut self, handle: usize) -> usize {
-        if let Some(size) = get_size(handle) {
+        if let Some(size) = self
+            .replay
+            .as_mut()
+            .and_then(|replay| replay.get_size(handle))
+        {
             return size;
         }
         self.bridge.input_get_size(input_id(handle))
@@ -135,14 +148,22 @@ impl<'h> EngineIo<'h> {
 
     #[must_use]
     pub(crate) fn input_read(&mut self, handle: usize, buf: &mut [u8]) -> bool {
-        if let Some(value) = read(handle, buf) {
+        if let Some(value) = self
+            .replay
+            .as_mut()
+            .and_then(|replay| replay.read(handle, buf))
+        {
             return value >= 0;
         }
         self.bridge.input_read(input_id(handle), buf).is_ok()
     }
 
     pub(crate) fn input_seek(&mut self, handle: usize, offset: u64) -> usize {
-        if let Some(position) = seek(handle, offset as libc::ssize_t, libc::SEEK_SET) {
+        if let Some(position) = self
+            .replay
+            .as_mut()
+            .and_then(|replay| replay.seek(handle, offset as libc::ssize_t, libc::SEEK_SET))
+        {
             return position;
         }
         self.bridge
@@ -152,7 +173,7 @@ impl<'h> EngineIo<'h> {
     /// Returns `true` on a serious internal close error.
     #[must_use]
     pub(crate) fn input_close(&mut self, handle: usize) -> bool {
-        if let Some(error) = close(handle) {
+        if let Some(error) = self.replay.as_mut().and_then(|replay| replay.close(handle)) {
             return error;
         }
         InputId::from_raw(handle).is_some_and(|id| self.bridge.input_close(id))
@@ -161,14 +182,14 @@ impl<'h> EngineIo<'h> {
     /// Opens output file `path`, or returns 0.
     pub(crate) fn output_open(&mut self, path: &[u8], is_gz: bool) -> usize {
         let path = String::from_utf8_lossy(path);
-        record_written(&path);
+        self.record_written(&path);
         OutputId::to_raw(self.bridge.output_open(&path, is_gz))
     }
 
     /// Writes `bytes` as the whole of output file `path`. Returns `false` on failure.
     pub(crate) fn publish_output(&mut self, path: &[u8], bytes: &[u8]) -> bool {
         let path = String::from_utf8_lossy(path);
-        record_written(&path);
+        self.record_written(&path);
         let Some(id) = self.bridge.output_open(&path, false) else {
             return false;
         };
@@ -179,7 +200,16 @@ impl<'h> EngineIo<'h> {
 
     pub(crate) fn directory_exists(&mut self, dir: &[u8]) -> bool {
         let dir = String::from_utf8_lossy(dir);
-        holds_directory(&dir) || self.bridge.directory_exists(&dir)
+        self.replay
+            .as_ref()
+            .is_some_and(|replay| replay.holds_directory(&dir))
+            || self.bridge.directory_exists(&dir)
+    }
+
+    fn record_written(&mut self, path: &str) {
+        if let Some(replay) = &mut self.replay {
+            replay.record_written(path);
+        }
     }
 
     /// Opens the terminal, closing the one open before.

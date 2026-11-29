@@ -1,7 +1,6 @@
 //! Low-level input and output: encoded line reading, file names, and the
 //! log and input-file lifecycle.
 
-use std::cell::RefCell;
 use std::{iter, mem, slice};
 
 use texyon_bridge_core::EOF;
@@ -192,7 +191,7 @@ pub(crate) fn u_open_in(
             f.rewind();
             mode = UTF8;
         }
-        f.sync();
+        f.sync(&mut st.io);
     }
 
     if let Some(decoder) = decoder_for(st, mode, encoding_data) {
@@ -233,15 +232,12 @@ fn decoder_for(st: &mut EngineState, mode: i32, encoding_data: i32) -> Option<De
     Some(Decoder::Plain(encoding))
 }
 
+/// Buffers reused for decoding one line at a time.
 #[derive(Default)]
-struct LineScratch {
+pub(crate) struct LineScratch {
     bytes: Vec<u8>,
     utf32: Vec<u32>,
     normalizers: [Option<FontMappingHandle>; 2],
-}
-
-thread_local! {
-    static LINE_SCRATCH: RefCell<LineScratch> = Default::default();
 }
 
 fn is_line_end(c: i32) -> bool {
@@ -293,8 +289,10 @@ fn apply_normalization(
 /// Reads one line of `f` into `buffer[first..last]`, decoding and optionally
 /// normalizing it. Returns `false` at end of file.
 pub(crate) fn input_line(st: &mut EngineState, f: &mut InputFile) -> Result<bool, Abort> {
-    let more = LINE_SCRATCH.with(|scratch| input_line_with(st, f, &mut scratch.borrow_mut()));
-    f.sync();
+    let mut scratch = mem::take(&mut st.input.line_scratch);
+    let more = input_line_with(st, f, &mut scratch);
+    st.input.line_scratch = scratch;
+    f.sync(&mut st.io);
     more
 }
 
@@ -511,9 +509,9 @@ fn get_uni_c(st: &mut EngineState, f: &mut InputFile) -> i32 {
 
 /// Closes an input slot. Returns `true` on a serious internal close error.
 #[must_use]
-pub fn u_close(slot: InputSlot) -> bool {
+pub fn u_close(io: &mut EngineIo<'_>, slot: InputSlot) -> bool {
     match slot {
-        InputSlot::Open(f) => f.close(),
+        InputSlot::Open(f) => f.close(io),
         InputSlot::Empty | InputSlot::Terminal => false,
     }
 }
@@ -537,7 +535,7 @@ pub(crate) fn open_or_close(st: &mut EngineState, open: bool) -> Result<(), Abor
 
     if st.input.read_open[n] != CLOSED {
         let slot = mem::take(&mut st.input.read_file[n]);
-        if u_close(slot) {
+        if u_close(&mut st.io, slot) {
             return Err(Abort::InputClose);
         }
         st.input.read_open[n] = CLOSED;

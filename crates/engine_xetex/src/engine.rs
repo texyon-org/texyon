@@ -857,7 +857,7 @@ pub(crate) fn release_operation_inputs(st: &mut EngineState) {
         .iter_mut()
         .chain(&mut st.input.read_file)
     {
-        let _ = u_close(mem::take(slot));
+        let _ = u_close(&mut st.io, mem::take(slot));
     }
 }
 
@@ -889,7 +889,7 @@ pub(crate) fn cleanup(st: &mut EngineState) {
 
     for i in 1..=st.input.in_open {
         // Teardown has begun, so a serious close error is absorbed.
-        let _ = u_close(mem::take(&mut st.input.input_file[i]));
+        let _ = u_close(&mut st.io, mem::take(&mut st.input.input_file[i]));
     }
     for slot in st.input.read_file.iter_mut() {
         *slot = InputSlot::Empty;

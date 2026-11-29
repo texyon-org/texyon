@@ -1,10 +1,8 @@
 //! Synchronous rung-zero resident XeTeX session.
 
-use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::marker::PhantomData;
 use std::panic::AssertUnwindSafe;
-use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
@@ -25,7 +23,7 @@ use crate::preview::checkpoint::{
 use crate::preview::introspect;
 use crate::preview::introspect::DefinedCommand;
 use crate::preview::journal::Journaled;
-use crate::preview::replay::adapter::{install, observed_bytes, open_position};
+use crate::preview::replay::adapter::ReplaySources;
 use crate::preview::replay::fence::ReplayFence;
 use crate::preview::replay::source::SourcePath;
 use crate::preview::sync_index::{PreviewSyncIndex, SyncIndex};
@@ -52,9 +50,11 @@ struct CheckpointActivity {
     rejected: usize,
 }
 
-struct FenceController {
-    ladder: NonNull<CheckpointLadder<EngineBundle>>,
-    snapshot: NonNull<SourceSnapshot>,
+/// What a preview operation needs to capture fences, held in [`EngineIo`]
+/// while the operation runs.
+pub(crate) struct FenceController {
+    /// The session's ladder, lent for the operation.
+    ladder: CheckpointLadder<EngineBundle>,
     strings_base: StringWatermark,
     budget: LadderBudget,
     next_clock: u64,
@@ -64,8 +64,9 @@ struct FenceController {
     horizon_deadline: Option<Instant>,
     /// Pages shipped when the deadline was last checked, from the first check on.
     deadline_pages: Option<usize>,
-    horizon_rung: NonNull<Option<usize>>,
-    activity: NonNull<CheckpointActivity>,
+    /// The rung a horizon stop was admitted at.
+    horizon_rung: Option<usize>,
+    activity: CheckpointActivity,
 }
 
 struct FencePlan {
@@ -77,53 +78,109 @@ struct FencePlan {
     horizon_deadline: Option<Instant>,
 }
 
-thread_local! {
-    static FENCE_CONTROLLER: RefCell<Option<FenceController>> = const { RefCell::new(None) };
-}
-
-struct FenceControllerGuard;
-
-impl Drop for FenceControllerGuard {
-    fn drop(&mut self) {
-        FENCE_CONTROLLER.with(|controller| {
-            controller.borrow_mut().take();
-        });
-    }
-}
-
-fn install_fence_controller(
-    ladder: &mut CheckpointLadder<EngineBundle>,
-    snapshot: &SourceSnapshot,
-    plan: FencePlan,
-    current_clock: u64,
-    horizon_rung: &mut Option<usize>,
-    activity: &mut CheckpointActivity,
-) -> FenceControllerGuard {
-    let FencePlan {
-        strings_base,
-        budget,
-        pending_fences,
-        horizon_last,
-        horizon_deadline,
-    } = plan;
-    FENCE_CONTROLLER.with(|controller| {
-        let previous = controller.borrow_mut().replace(FenceController {
-            ladder: NonNull::from(ladder),
-            snapshot: NonNull::from(snapshot),
+impl FenceController {
+    fn new(
+        ladder: CheckpointLadder<EngineBundle>,
+        plan: FencePlan,
+        current_clock: u64,
+        observed_bytes: usize,
+    ) -> Self {
+        let FencePlan {
+            strings_base,
+            budget,
+            pending_fences,
+            horizon_last,
+            horizon_deadline,
+        } = plan;
+        FenceController {
+            ladder,
             strings_base,
             budget,
             next_clock: current_clock.saturating_add(PERIODIC_FENCE_TOKENS),
-            next_source_bytes: observed_bytes().saturating_add(FIRST_PERIODIC_FENCE_SOURCE_BYTES),
+            next_source_bytes: observed_bytes.saturating_add(FIRST_PERIODIC_FENCE_SOURCE_BYTES),
             pending_fences,
             horizon_last,
             horizon_deadline,
             deadline_pages: None,
-            horizon_rung: NonNull::from(horizon_rung),
-            activity: NonNull::from(activity),
-        });
-        assert!(previous.is_none(), "nested resident fence controller");
-    });
-    FenceControllerGuard
+            horizon_rung: None,
+            activity: CheckpointActivity::default(),
+        }
+    }
+
+    /// Captures a fence if one is due. Returns whether the operation should
+    /// stop at the horizon.
+    fn capture(
+        &mut self,
+        state: &mut EngineState,
+        resume_pending_command: bool,
+        allow_periodic_or_horizon: bool,
+    ) -> bool {
+        let shipped = state.shipout.total_pages.max(0) as usize;
+        // Checked once per shipped page, since a clock read is not free in wasm.
+        if let Some(deadline) = self.horizon_deadline {
+            // The first check only records where this operation started, so
+            // every chunk ships at least one page.
+            let baseline = *self.deadline_pages.get_or_insert(shipped);
+            if shipped > baseline {
+                self.deadline_pages = Some(shipped);
+                if Instant::now() >= deadline {
+                    self.horizon_last = Some(shipped - 1);
+                    self.horizon_deadline = None;
+                }
+            }
+        }
+        let horizon_due =
+            allow_periodic_or_horizon && self.horizon_last.is_some_and(|last| shipped > last);
+        let replay = state.io.replay.as_ref();
+        let mut protected = false;
+        for (path, fences) in &mut self.pending_fences {
+            let Some(position) = replay.and_then(|replay| replay.open_position(path)) else {
+                continue;
+            };
+            if fences.first().is_some_and(|offset| position >= *offset) {
+                fences.retain(|offset| *offset > position);
+                protected = true;
+            }
+        }
+        self.pending_fences.retain(|(_, fences)| !fences.is_empty());
+        let observed_bytes = replay.map_or(0, ReplaySources::observed_bytes);
+        let periodic_due = allow_periodic_or_horizon
+            && (state.scanner.logical_clock >= self.next_clock
+                || observed_bytes >= self.next_source_bytes);
+        if !horizon_due && !protected && !periodic_due {
+            return false;
+        }
+        self.next_clock = state
+            .scanner
+            .logical_clock
+            .saturating_add(PERIODIC_FENCE_TOKENS);
+        self.next_source_bytes = observed_bytes.saturating_add(PERIODIC_FENCE_SOURCE_BYTES);
+        let Some(fence) = ReplayFence::capture(state, resume_pending_command) else {
+            return false;
+        };
+        let admission = self.ladder.admit_engine_fence(
+            state,
+            self.strings_base,
+            fence,
+            protected || horizon_due,
+            self.budget,
+        );
+        match admission {
+            RungAdmission::Admitted { index, dropped, .. } => {
+                self.activity.admitted += 1;
+                self.activity.dropped += dropped;
+                if !horizon_due {
+                    return false;
+                }
+                self.horizon_rung = Some(index);
+                true
+            }
+            RungAdmission::RungNotAdmitted { .. } => {
+                self.activity.rejected += 1;
+                false
+            }
+        }
+    }
 }
 
 /// Capture a protected edit fence before fetching the next command.
@@ -143,90 +200,12 @@ fn capture_fence(
     resume_pending_command: bool,
     allow_periodic_or_horizon: bool,
 ) -> bool {
-    FENCE_CONTROLLER.with(|controller| {
-        let mut controller = controller.borrow_mut();
-        let Some(controller) = controller.as_mut() else {
-            return false;
-        };
-        let shipped = state.shipout.total_pages.max(0) as usize;
-        // Checked once per shipped page, since a clock read is not free in wasm.
-        if let Some(deadline) = controller.horizon_deadline {
-            // The first check only records where this operation started, so
-            // every chunk ships at least one page.
-            let baseline = *controller.deadline_pages.get_or_insert(shipped);
-            if shipped > baseline {
-                controller.deadline_pages = Some(shipped);
-                if Instant::now() >= deadline {
-                    controller.horizon_last = Some(shipped - 1);
-                    controller.horizon_deadline = None;
-                }
-            }
-        }
-        let horizon_due =
-            allow_periodic_or_horizon && controller.horizon_last.is_some_and(|last| shipped > last);
-        let mut protected = false;
-        for (path, fences) in &mut controller.pending_fences {
-            let Some(position) = open_position(path) else {
-                continue;
-            };
-            if fences.first().is_some_and(|offset| position >= *offset) {
-                fences.retain(|offset| *offset > position);
-                protected = true;
-            }
-        }
-        controller
-            .pending_fences
-            .retain(|(_, fences)| !fences.is_empty());
-        let observed_bytes = observed_bytes();
-        let periodic_due = allow_periodic_or_horizon
-            && (state.scanner.logical_clock >= controller.next_clock
-                || observed_bytes >= controller.next_source_bytes);
-        if !horizon_due && !protected && !periodic_due {
-            return false;
-        }
-        controller.next_clock = state
-            .scanner
-            .logical_clock
-            .saturating_add(PERIODIC_FENCE_TOKENS);
-        controller.next_source_bytes = observed_bytes.saturating_add(PERIODIC_FENCE_SOURCE_BYTES);
-        // SAFETY: the controller is installed around one synchronous engine
-        // call on this thread. Both pointees outlive the guard and are not
-        // accessed through another reference while this hook runs.
-        let snapshot = unsafe { controller.snapshot.as_ref() };
-        let Some(fence) = ReplayFence::capture(state, snapshot, resume_pending_command) else {
-            return false;
-        };
-        // SAFETY: as for `snapshot` above.
-        let ladder = unsafe { controller.ladder.as_mut() };
-        let admission = ladder.admit_engine_fence(
-            state,
-            controller.strings_base,
-            fence,
-            protected || horizon_due,
-            controller.budget,
-        );
-        match admission {
-            RungAdmission::Admitted { index, dropped, .. } => {
-                // SAFETY: the pointer targets run_document's local activity
-                // counters and cannot outlive the controller guard.
-                let activity = unsafe { controller.activity.as_mut() };
-                activity.admitted += 1;
-                activity.dropped += dropped;
-                if !horizon_due {
-                    return false;
-                }
-                // SAFETY: the pointer targets run_document's local slot and the
-                // controller cannot outlive its guard.
-                unsafe { *controller.horizon_rung.as_mut() = Some(index) };
-                true
-            }
-            RungAdmission::RungNotAdmitted { .. } => {
-                // SAFETY: see the admitted branch above.
-                unsafe { controller.activity.as_mut() }.rejected += 1;
-                false
-            }
-        }
-    })
+    let Some(mut controller) = state.io.fences.take() else {
+        return false;
+    };
+    let stop = controller.capture(state, resume_pending_command, allow_periodic_or_horizon);
+    state.io.fences = Some(controller);
+    stop
 }
 
 pub(crate) fn resident_active() -> bool {
@@ -421,8 +400,7 @@ impl IncrementalXeTeXSession {
         let mut checkpoint_activity = CheckpointActivity::default();
         let result = catch_operation(state, |state| {
             configure(state, &config);
-            let fence_sources = sources.clone();
-            let _sources = install(sources, written);
+            state.io.replay = Some(ReplaySources::new(sources, mem::take(written)));
             match initialize_engine(state, &format, build_date) {
                 InitOutcome::Ready => {}
                 InitOutcome::Terminate(history) => {
@@ -441,12 +419,12 @@ impl IncrementalXeTeXSession {
                 new_ladder.enable_verification(state);
             }
             *strings_base = Some(base);
+            *ladder = Some(new_ladder);
             run_document(
                 state,
-                ladder.insert(new_ladder),
+                ladder,
                 DocumentRun {
                     input: &input,
-                    snapshot: &fence_sources,
                     splice: None,
                     recovery_rung_clock: None,
                     fences: FencePlan {
@@ -460,6 +438,11 @@ impl IncrementalXeTeXSession {
                 &mut checkpoint_activity,
             )
         });
+        *written = state
+            .io
+            .replay
+            .take()
+            .map_or_else(BTreeSet::new, ReplaySources::into_written);
         self.opened = self.ladder.is_some();
         self.last_sources = Some(accepted_sources);
         self.finish_operation(result, revision, 0, 0, checkpoint_activity)
@@ -496,7 +479,8 @@ impl IncrementalXeTeXSession {
             .expect("opened session without string watermark");
         let state = &mut *self.state;
         let written = &mut self.written;
-        let ladder = self.ladder.as_mut().expect("opened session without ladder");
+        let ladder_slot = &mut self.ladder;
+        let ladder = ladder_slot.as_mut().expect("opened session without ladder");
         let selection = if from_start {
             None
         } else {
@@ -506,8 +490,10 @@ impl IncrementalXeTeXSession {
         let replay_clock = ladder.rung_clock(replay_rung).unwrap_or(0);
         let mut checkpoint_activity = CheckpointActivity::default();
         let result = catch_operation(state, |state| {
-            let fence_sources = sources.clone();
-            let _sources = install(sources, written);
+            let Some(ladder) = ladder_slot.as_mut() else {
+                return OperationResult::Aborted;
+            };
+            state.io.replay = Some(ReplaySources::new(sources, mem::take(written)));
             let splice = if let Some((target, fence)) = selection {
                 release_operation_inputs(state);
                 ladder.rewind_engine(state, target);
@@ -530,10 +516,9 @@ impl IncrementalXeTeXSession {
             state.io.reopen_terminal();
             run_document(
                 state,
-                ladder,
+                ladder_slot,
                 DocumentRun {
                     input: &input,
-                    snapshot: &fence_sources,
                     splice,
                     recovery_rung_clock: Some(replay_clock),
                     fences: FencePlan {
@@ -547,6 +532,11 @@ impl IncrementalXeTeXSession {
                 &mut checkpoint_activity,
             )
         });
+        *written = state
+            .io
+            .replay
+            .take()
+            .map_or_else(BTreeSet::new, ReplaySources::into_written);
         if let OperationResult::Horizoned { rung_clock, .. } = &result {
             self.pending_continuation = Some(TailContinuation {
                 rung_clock: *rung_clock,
@@ -588,7 +578,8 @@ impl IncrementalXeTeXSession {
             .expect("opened session without string watermark");
         let state = &mut *self.state;
         let written = &mut self.written;
-        let ladder = self.ladder.as_mut().expect("opened session without ladder");
+        let ladder_slot = &mut self.ladder;
+        let ladder = ladder_slot.as_mut().expect("opened session without ladder");
         let target = ladder
             .rung_at_clock(rung_clock)
             .ok_or_else(|| anyhow!("pending tail fence disappeared"))?;
@@ -600,13 +591,15 @@ impl IncrementalXeTeXSession {
             at: fence.splice_at(),
             resume_pending_command: fence.resume_pending_command(),
         };
-        let fence_sources = sources.clone();
         let continuation_sources = sources.clone();
         let horizon_deadline = self.config.tail_chunk.map(|budget| Instant::now() + budget);
         let replay_clock = ladder.rung_clock(target).unwrap_or(rung_clock);
         let mut checkpoint_activity = CheckpointActivity::default();
         let result = catch_operation(state, |state| {
-            let _sources = install(sources, written);
+            let Some(ladder) = ladder_slot.as_mut() else {
+                return OperationResult::Aborted;
+            };
+            state.io.replay = Some(ReplaySources::new(sources, mem::take(written)));
             release_operation_inputs(state);
             ladder.rewind_engine(state, target);
             if !fence.restore_inputs(state) {
@@ -624,10 +617,9 @@ impl IncrementalXeTeXSession {
             state.io.reopen_terminal();
             run_document(
                 state,
-                ladder,
+                ladder_slot,
                 DocumentRun {
                     input: &input,
-                    snapshot: &fence_sources,
                     splice: Some(splice),
                     recovery_rung_clock: Some(rung_clock),
                     fences: FencePlan {
@@ -641,6 +633,11 @@ impl IncrementalXeTeXSession {
                 &mut checkpoint_activity,
             )
         });
+        *written = state
+            .io
+            .replay
+            .take()
+            .map_or_else(BTreeSet::new, ReplaySources::into_written);
         // A chunked settle stopped at a page boundary and continues from there.
         if let OperationResult::Horizoned { rung_clock, .. } = &result {
             self.pending_continuation = Some(TailContinuation {
@@ -832,35 +829,40 @@ struct Splice {
 
 struct DocumentRun<'a> {
     input: &'a str,
-    snapshot: &'a SourceSnapshot,
     splice: Option<Splice>,
     recovery_rung_clock: Option<u64>,
     fences: FencePlan,
 }
 
+/// Typesets the document with the session's ladder lent to the fence
+/// controller, and puts the ladder back afterwards.
 fn run_document(
     state: &mut EngineState,
-    ladder: &mut CheckpointLadder<EngineBundle>,
+    ladder: &mut Option<CheckpointLadder<EngineBundle>>,
     run: DocumentRun<'_>,
     checkpoint_activity: &mut CheckpointActivity,
 ) -> OperationResult {
     let DocumentRun {
         input,
-        snapshot,
         splice,
         recovery_rung_clock,
         fences,
     } = run;
     let splice_at = splice.map(|splice| splice.at);
-    let mut horizon_rung = None;
-    let _fences = install_fence_controller(
-        ladder,
-        snapshot,
+    let Some(lent) = ladder.take() else {
+        return OperationResult::Aborted;
+    };
+    let observed_bytes = state
+        .io
+        .replay
+        .as_ref()
+        .map_or(0, ReplaySources::observed_bytes);
+    state.io.fences = Some(Box::new(FenceController::new(
+        lent,
         fences,
         state.scanner.logical_clock,
-        &mut horizon_rung,
-        checkpoint_activity,
-    );
+        observed_bytes,
+    )));
     if splice.is_some() {
         let manifest_start = state.shipout.dvi.pos() as u64;
         state
@@ -878,6 +880,17 @@ fn run_document(
         Some(splice) => resume_resident_document(state, splice.resume_pending_command),
         None => run_resident_document(state, input),
     };
+    let Some(controller) = state.io.fences.take() else {
+        return OperationResult::Panicked;
+    };
+    let FenceController {
+        ladder: lent,
+        horizon_rung,
+        activity,
+        ..
+    } = *controller;
+    *checkpoint_activity = activity;
+    let ladder = ladder.insert(lent);
     match execution {
         Ok(history) => OperationResult::Complete { history, splice_at },
         Err(Abort::Horizoned) => {

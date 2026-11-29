@@ -11,6 +11,7 @@ use crate::base::stack::TexStack;
 use crate::base::token::{TokCursor, Token, TokenList};
 use crate::base::units::{BufPos, MemPtr, SavePtr, StrNumber};
 use crate::files::input_file::InputFile;
+use crate::files::io::LineScratch;
 use crate::files::io::u_close;
 use crate::memory::mem::MemState;
 use crate::memory::mem_types::ListStateRecord;
@@ -248,7 +249,7 @@ pub(crate) fn end_file_reading(st: &mut EngineState) -> Result<(), Abort> {
         InputName::File(_) => {
             let idx = st.input.cur_input.index as usize;
             let slot = mem::take(&mut st.input.input_file[idx]);
-            if u_close(slot) {
+            if u_close(&mut st.io, slot) {
                 return Err(Abort::InputClose);
             }
         }
@@ -538,6 +539,8 @@ pub(crate) enum InputSlot {
 
 #[derive(Default)]
 pub(crate) struct InputClusterState {
+    /// Not checkpointed: buffers reused for decoding lines.
+    pub line_scratch: LineScratch,
     pub param_stack: TexStack<ArgRef>,
     /// Per open input file, indexed by `in_open`. Level 0 is the terminal.
     pub open_levels: Vec<OpenLevel>,

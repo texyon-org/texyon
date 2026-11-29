@@ -7,7 +7,7 @@ use texyon_bridge_core::{EOF, InputId};
 
 use crate::ffi::teckit_icu::with_c_str;
 use crate::files::engine_io::EngineIo;
-use crate::preview::replay::adapter::{self, MemoryInputId};
+use crate::preview::replay::adapter::{MemoryInputId, ReplaySources};
 
 /// A fixed-width encoding the engine decodes itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,7 +132,7 @@ impl InputFile {
     /// A bridge file is read whole and its handle closed.
     pub(crate) fn open(io: &mut EngineIo<'_>, handle: usize) -> Option<Self> {
         if let Some(id) = MemoryInputId::from_handle(handle) {
-            let (bytes, pos) = adapter::contents(id);
+            let (bytes, pos) = io.replay.as_mut()?.contents(id);
             return Some(Self::over(bytes, pos, Some(id), false));
         }
         let (bytes, close_failed) = io.disk_read_whole(InputId::from_raw(handle)?);
@@ -182,19 +182,20 @@ impl InputFile {
 
     /// Hands the read position to the replay sources, so fences see what the
     /// engine has read. Bridge files need nothing.
-    pub(crate) fn sync(&mut self) {
-        if let Some(id) = self.replay {
+    pub(crate) fn sync(&mut self, io: &mut EngineIo<'_>) {
+        if let (Some(id), Some(replay)) = (self.replay, &mut io.replay) {
             self.reached = self.reached.max(self.pos);
-            adapter::sync(id, self.pos, self.reached);
+            replay.sync(id, self.pos, self.reached);
         }
     }
 
     /// Closes the file. Returns `true` on a serious internal close error.
-    pub(crate) fn close(mut self) -> bool {
-        self.sync();
-        match self.replay {
-            Some(id) => adapter::close_memory(id),
-            None => self.close_failed,
+    pub(crate) fn close(mut self, io: &mut EngineIo<'_>) -> bool {
+        self.sync(io);
+        match (self.replay, &mut io.replay) {
+            (Some(id), Some(replay)) => replay.close_memory(id),
+            (Some(_), None) => true,
+            (None, _) => self.close_failed,
         }
     }
 
@@ -209,8 +210,8 @@ impl InputFile {
     }
 
     /// Reopens a checkpointed input at the position the sources were restored to.
-    pub(crate) fn restore(checkpoint: &InputFileCheckpoint) -> Self {
-        let (bytes, pos) = adapter::contents(checkpoint.id);
+    pub(crate) fn restore(replay: &mut ReplaySources, checkpoint: &InputFileCheckpoint) -> Self {
+        let (bytes, pos) = replay.contents(checkpoint.id);
         InputFile {
             decoder: Decoder::Plain(checkpoint.encoding),
             pending_lf: checkpoint.pending_lf,

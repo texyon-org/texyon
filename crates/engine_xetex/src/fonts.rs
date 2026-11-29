@@ -74,7 +74,6 @@ use std::sync::Arc;
 use crate::base::codes::code_enum;
 use crate::base::scaled_math::{Divided, xn_over_d};
 use crate::base::utf8::utf16_units;
-use crate::files::input_file::InputFile;
 pub(crate) use crate::fonts::tfm::{
     CharInfo, CharTag, ExtRecipe, LigKernAction, LigKernIdx, LigKernStep, LigOp,
 };
@@ -512,7 +511,7 @@ pub(crate) fn read_font_info(
     }
 
     let file_opened = tfm_file.is_some();
-    if tfm_file.is_some_and(InputFile::close) {
+    if tfm_file.is_some_and(|file| file.close(&mut st.io)) {
         return Err(Abort::Internal(
             "serious internal error closing the font metric file",
         ));
