@@ -940,12 +940,17 @@ fn resident_transcript(
     log
 }
 
-/// What a resident run of `text`, then `edit` if given, reported for the whole document.
+/// What a resident run of `text`, then `edit` if given, shows for the whole
+/// document, where the last run resumed, and what the engine reported in it.
 fn resident_diagnostics(
     root: &std::path::Path,
     text: &str,
     edit: Option<&str>,
-) -> (Vec<Diagnostic>, Option<usize>) {
+) -> (
+    Vec<texyon_preview_protocol::session::Diagnostic>,
+    Option<usize>,
+    Vec<Diagnostic>,
+) {
     let mut sources = SourceSet::initialize(
         DocumentRoot::new(root).unwrap(),
         "main.tex",
@@ -960,22 +965,20 @@ fn resident_diagnostics(
     };
     let cancellation = EngineCancellation::new();
     let mut runner = ResidentXeTeX::new(support, EnginePreviewConfig::new("plain.fmt"));
-    let mut resumed_at = runner
+    let mut frame = runner
         .compile(sources.snapshot(), None, &cancellation)
         .unwrap()
-        .frame
-        .diagnostics_resumed_at;
+        .frame;
     if let Some(edit) = edit {
         sources.replace(None, edit.to_owned()).unwrap();
-        resumed_at = runner
+        frame = runner
             .compile(sources.snapshot(), None, &cancellation)
             .unwrap()
-            .frame
-            .diagnostics_resumed_at;
+            .frame;
     }
     let diagnostics = runner.diagnostics().to_vec();
     runner.finish().unwrap();
-    (diagnostics, resumed_at)
+    (diagnostics, frame.diagnostics_resumed_at, frame.diagnostics)
 }
 
 #[test]
@@ -999,12 +1002,23 @@ fn a_resumed_run_keeps_every_diagnostic() {
     let edited = original.replace("ORIGINAL \\late", "EDITED \\later");
     let temp = tempfile::tempdir().unwrap();
 
-    let (resumed, resumed_at) = resident_diagnostics(temp.path(), &original, Some(&edited));
-    let (fresh, _) = resident_diagnostics(temp.path(), &edited, None);
+    let (resumed, resumed_at, _) = resident_diagnostics(temp.path(), &original, Some(&edited));
+    let (fresh, _, reported) = resident_diagnostics(temp.path(), &edited, None);
     assert!(resumed_at.is_some_and(|at| at > 0), "{resumed_at:?}");
     assert_eq!(resumed, fresh);
+    assert_eq!(
+        fresh
+            .iter()
+            .map(|d| (d.severity, d.line))
+            .collect::<Vec<_>>(),
+        [
+            (Severity::Warning, Some(2)),
+            (Severity::Error, Some(3)),
+            (Severity::Error, Some(2105)),
+        ]
+    );
 
-    let errors: Vec<(&str, Option<u32>)> = fresh
+    let errors: Vec<(&str, Option<u32>)> = reported
         .iter()
         .filter(|d| d.kind == DiagnosticKind::Error)
         .map(|d| (d.message.as_str(), d.line))
@@ -1016,13 +1030,13 @@ fn a_resumed_run_keeps_every_diagnostic() {
             ("Undefined control sequence", Some(2105)),
         ]
     );
-    let written: Vec<&str> = fresh
+    let written: Vec<&str> = reported
         .iter()
         .filter(|d| d.kind == DiagnosticKind::Written)
         .map(|d| d.message.as_str())
         .collect();
     assert_eq!(written, ["Package demo Warning: early"]);
-    assert!(fresh.iter().all(|d| !d.message.contains("->x")));
+    assert!(reported.iter().all(|d| !d.message.contains("->x")));
 }
 
 #[test]

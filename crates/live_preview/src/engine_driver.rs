@@ -9,8 +9,7 @@ use std::{
 
 use texyon_bridge_core::{BridgeHost, CoreBridgeLauncher, Held, MinimalDriver, SecuritySettings};
 use texyon_engine_xetex::{
-    Diagnostic as EngineDiagnostic, EngineCancellation, EngineFrame, EnginePreviewConfig,
-    IncrementalXeTeXSession, PageRange,
+    EngineCancellation, EngineFrame, EnginePreviewConfig, IncrementalXeTeXSession, PageRange,
 };
 use texyon_errors::Result;
 #[cfg(feature = "native")]
@@ -192,10 +191,8 @@ pub struct ResidentXeTeX {
     // Session-lifetime, since tail continuations and fence replays re-read
     // files an earlier operation wrote (beamer's `\jobname.vrb`).
     output: MemoryIo,
-    /// What the whole document reported, kept in step with the transcript.
-    diagnostics: Vec<EngineDiagnostic>,
-    /// The same as the editor shows them.
-    document_diagnostics: DocumentDiagnostics,
+    /// What the whole document reported, as the editor shows it.
+    diagnostics: DocumentDiagnostics,
 }
 
 impl ResidentXeTeX {
@@ -208,8 +205,7 @@ impl ResidentXeTeX {
             opened: false,
             output_name: None,
             output: MemoryIo::new(true),
-            diagnostics: Vec::new(),
-            document_diagnostics: DocumentDiagnostics::default(),
+            diagnostics: DocumentDiagnostics::default(),
         }
     }
 
@@ -291,18 +287,13 @@ impl ResidentXeTeX {
     /// Put the previous diagnostics up to where this operation resumed in
     /// front of what it reported, so they always cover the whole document.
     fn continue_diagnostics(&mut self, frame: &EngineFrame) {
-        match frame.diagnostics_resumed_at {
-            Some(at) => self.diagnostics.truncate(at),
-            None => self.diagnostics.clear(),
-        }
-        self.diagnostics.extend_from_slice(&frame.diagnostics);
-        self.document_diagnostics
+        self.diagnostics
             .resume(frame.diagnostics_resumed_at, &frame.diagnostics);
     }
 
     /// The editor's diagnostics as a patch against the last one taken.
     pub fn take_diagnostics_patch(&mut self) -> ListPatch<Diagnostic> {
-        self.document_diagnostics.take_patch()
+        self.diagnostics.take_patch()
     }
 
     fn captured_xdv(
@@ -320,9 +311,9 @@ impl ResidentXeTeX {
         Ok(Some(Arc::from(file.data.as_slice())))
     }
 
-    /// What the document reported, as of the latest operation.
-    pub fn diagnostics(&self) -> &[EngineDiagnostic] {
-        &self.diagnostics
+    /// What the document reported as the editor shows it, as of the latest operation.
+    pub fn diagnostics(&self) -> &[Diagnostic] {
+        self.diagnostics.list()
     }
 
     /// A file an engine operation wrote this session, such as the transcript.

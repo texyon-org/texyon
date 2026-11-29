@@ -26,7 +26,7 @@ mod test_support;
 pub use assembler::{
     AssembledDocument, DocumentAssembler, DocumentFragment, XdvAssemblyError, XdvFileType,
 };
-pub use diagnostics::{Diagnostic, Severity, from_engine as diagnostics_from_engine};
+pub use diagnostics::{Diagnostic, Severity};
 pub use dispatch::{Payload, handle};
 pub use engine_driver::{
     EngineSupport, ResidentEngineError, ResidentEngineOutput, ResidentEngineSupport, ResidentXeTeX,

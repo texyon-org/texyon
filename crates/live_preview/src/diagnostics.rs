@@ -8,11 +8,6 @@ pub use texyon_engine_xetex::{Diagnostic as EngineDiagnostic, DiagnosticKind};
 use texyon_preview_protocol::session::ListPatch;
 pub use texyon_preview_protocol::session::{Diagnostic, Severity};
 
-/// The editor's diagnostics for what the engine reported, in order.
-pub fn from_engine(reported: &[EngineDiagnostic]) -> Vec<Diagnostic> {
-    reported.iter().filter_map(convert).collect()
-}
-
 /// The editor's diagnostics for the whole document, kept in step with the
 /// engine's across resumed operations.
 #[derive(Debug, Default)]
@@ -45,6 +40,11 @@ impl DocumentDiagnostics {
             .take_while(|(was, is)| was == is)
             .count();
         self.unchanged_before = self.unchanged_before.min(cut + same);
+    }
+
+    /// Every diagnostic, in document order.
+    pub(crate) fn list(&self) -> &[Diagnostic] {
+        &self.list
     }
 
     /// The diagnostics as a patch against the last patch taken.
