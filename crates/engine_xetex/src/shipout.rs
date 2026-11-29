@@ -8,6 +8,7 @@ use crate::build::pagebuilder::PageContents;
 use crate::engine::output_file_extension;
 use crate::ffi::bridge::{output_close, output_flush, output_open, strerror};
 use crate::files::io::{make_name_string, open_log_file, pack_job_name};
+use crate::files::output_file::OutputFile;
 use crate::fonts::FontState;
 use crate::fonts::ext::apply_tfm_font_mapping;
 use crate::memory::glue_store::GlueSpecId;
@@ -42,7 +43,7 @@ pub(crate) mod synctex;
 mod whatsits;
 
 use whatsits::pic_out;
-pub(crate) use whatsits::{ensure_write_stream_open, out_what};
+pub(crate) use whatsits::{close_write_stream, out_what};
 
 const XDV_ID_BYTE: u8 = 7;
 const SPX_ID_BYTE: u8 = 100;
@@ -1596,6 +1597,29 @@ impl MemState {
     }
 }
 
+impl ShipoutState {
+    /// Whether `\write` stream `j` goes to an open file. Streams 16 and up never do.
+    pub(crate) fn write_open(&self, j: usize) -> bool {
+        self.write_file.get(j).is_some_and(Option::is_some)
+    }
+
+    fn open_outputs(&self) -> impl Iterator<Item = &OutputFile> {
+        self.log.iter().chain(self.write_file.iter().flatten())
+    }
+
+    /// Cuts the open outputs back to the lengths this state was captured at.
+    pub(crate) fn rewind_outputs(&self) {
+        self.open_outputs().for_each(OutputFile::rewind);
+    }
+
+    /// Hands the host what the open outputs hold so far, for a run that stops with them open.
+    pub(crate) fn publish_open_outputs(&self) {
+        for file in self.open_outputs() {
+            file.publish();
+        }
+    }
+}
+
 #[derive(Default, Clone)]
 pub(crate) struct ShipoutState {
     /// `D:YYYYmmddHHMMSS+HH'MM'`.
@@ -1627,18 +1651,11 @@ pub(crate) struct ShipoutState {
     pub output_can_end: bool,
     pub pdf_last_x_pos: i32,
     pub pdf_last_y_pos: i32,
-    pub write_file: [usize; 16],
-    pub write_open: [bool; 18],
-    pub write_name: [Option<Vec<u8>>; 16],
-    /// Code units emitted before the current replay fence.
-    pub write_prefix: [Vec<i32>; 16],
+    /// The open `\openout` streams.
+    pub write_file: [Option<OutputFile>; 16],
     pub rust_stdout: usize,
-    pub log_file: usize,
-    /// Transcript bytes written so far, captured with every checkpoint.
-    pub log_bytes: u64,
-    /// Where this operation's transcript continues the previous one, if it
-    /// resumed. Operation-scoped, so checkpoint restores keep it.
-    pub log_resumed_at: Option<u64>,
+    /// The transcript, once opened.
+    pub log: Option<OutputFile>,
     /// Diagnostics reported so far, captured with every checkpoint.
     pub diagnostics_issued: usize,
     pub best_page_break: MemPtr,

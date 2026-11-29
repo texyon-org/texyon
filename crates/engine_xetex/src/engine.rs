@@ -318,7 +318,7 @@ fn initialize_more_variables(st: &mut EngineState) {
     st.errors.long_help_seen = false;
     st.strings.format_ident = StrNumber::NONE;
 
-    st.shipout.write_open = [false; 18];
+    st.shipout.write_file = Default::default();
 
     st.input.pseudo_files = None;
     st.scanner.mark_classes.clear();
@@ -506,9 +506,12 @@ pub(crate) fn run_engine(
 ) -> i32 {
     let _bridge = enter(api);
 
+    let mut st = Box::new(EngineState::default());
+    st.config = config;
     let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
-        run_engine_inner(config, dump_name, input_file_name, build_date)
+        run_engine_inner(&mut st, dump_name, input_file_name, build_date)
     }));
+    st.shipout.publish_open_outputs();
     match outcome {
         Ok(rv) => rv,
         Err(payload) => {
@@ -524,7 +527,7 @@ pub(crate) fn run_engine(
 }
 
 fn run_engine_inner(
-    config: ConfigState,
+    st: &mut EngineState,
     dump_name: &str,
     input_file_name: &str,
     build_date: libc::time_t,
@@ -536,11 +539,8 @@ fn run_engine_inner(
         forget_probed_pdfs();
     });
 
-    let mut st = Box::new(EngineState::default());
-    st.config = config;
-
-    match initialize_engine(&mut st, dump_name, build_date) {
-        InitOutcome::Ready => run_document_to_end(&mut st, input_file_name),
+    match initialize_engine(st, dump_name, build_date) {
+        InitOutcome::Ready => run_document_to_end(st, input_file_name),
         InitOutcome::Terminate(history) => history,
     }
 }

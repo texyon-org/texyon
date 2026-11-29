@@ -1082,7 +1082,7 @@ fn resident_transcript(
         let foreground = runner
             .compile(sources.snapshot(), viewport, &cancellation)
             .unwrap();
-        assert!(foreground.frame.log_resumed_at.is_some());
+        assert!(foreground.frame.replay_rung > 0);
         while runner.has_pending_tail() {
             runner.continue_tail(&cancellation).unwrap();
         }

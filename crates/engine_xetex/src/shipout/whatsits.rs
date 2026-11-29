@@ -2,13 +2,13 @@
 
 use super::pic::PageboxType;
 use super::{dvi_special_from_cur_string, synch_h, synch_v};
-use crate::base::consts::INVALID_HANDLE;
 use crate::base::mode::Mode;
 use crate::base::params::IntPar;
 use crate::base::token::{TokCursor, Token, TokenList};
 use crate::base::units::StrNumber;
-use crate::ffi::bridge::{output_close, output_open, output_putc, shell_escape};
+use crate::ffi::bridge::shell_escape;
 use crate::files::io::{FileName, may_write};
+use crate::files::output_file::OutputFile;
 use crate::memory::node::{NodePtr, OpenNode, PicNode, WhatsitNode, WhatsitVariant, WriteNode};
 use crate::print::diagnostic::{DiagnosticKind, begin_capture, end_capture};
 use crate::print::errors::{Abort, FilePrompt, error, prompt_file_name};
@@ -102,8 +102,7 @@ fn write_out(st: &mut EngineState, write: NodePtr<WriteNode>) -> Result<(), Abor
     let to_transcript = if j == 18 {
         st.shipout.selector = Selector::NewString;
         false
-    } else if st.shipout.write_open[j as usize] {
-        ensure_write_stream_open(st, j as usize)?;
+    } else if st.shipout.write_open(j as usize) {
         st.shipout.selector = Selector::File(j as u8);
         false
     } else {
@@ -210,15 +209,8 @@ fn out_write_stream(
     open: Option<NodePtr<OpenNode>>,
 ) -> Result<(), Abort> {
     let stream = j as usize;
-    if st.shipout.write_open[stream] {
-        ensure_write_stream_open(st, stream)?;
-        output_close(st.shipout.write_file[stream]);
-    }
+    close_write_stream(st, stream);
     let Some(open) = open else {
-        st.shipout.write_open[stream] = false;
-        if j < 16 {
-            st.shipout.write_file[stream] = INVALID_HANDLE;
-        }
         return Ok(());
     };
     if j >= 16 {
@@ -237,18 +229,15 @@ fn out_write_stream(
         ext,
     };
     let path = file.path(&st.strings);
-    let handle = if may_write(&path) {
-        output_open(&path, false)
+    let output = if may_write(&path) {
+        OutputFile::create(&path)
     } else {
-        INVALID_HANDLE
+        None
     };
-    if handle == INVALID_HANDLE {
+    let Some(output) = output else {
         return Err(prompt_file_name(st, FilePrompt::Output, file, &path));
-    }
-    st.shipout.write_file[stream] = handle;
-    st.shipout.write_open[stream] = true;
-    st.shipout.write_name[stream] = Some(path);
-    st.shipout.write_prefix[stream].clear();
+    };
+    st.shipout.write_file[stream] = Some(output);
     if st.errors.log_opened {
         let old_setting = st.shipout.selector;
         st.shipout.selector = st.eqtb.log_selector();
@@ -262,25 +251,9 @@ fn out_write_stream(
     Ok(())
 }
 
-/// Lazily recreate a checkpoint-restored TeX output stream and its prefix.
-pub(crate) fn ensure_write_stream_open(st: &mut EngineState, stream: usize) -> Result<(), Abort> {
-    if st.shipout.write_file[stream] != INVALID_HANDLE {
-        return Ok(());
+/// Closes `\write` stream `stream`, handing its file to the host. Streams 16 and up are never open.
+pub(crate) fn close_write_stream(st: &mut EngineState, stream: usize) {
+    if let Some(file) = st.shipout.write_file.get_mut(stream).and_then(Option::take) {
+        file.publish();
     }
-    let Some(name) = &st.shipout.write_name[stream] else {
-        return Err(Abort::CannotOpenOutput {
-            name: Box::default(),
-        });
-    };
-    let handle = output_open(name, false);
-    if handle == INVALID_HANDLE {
-        return Err(Abort::CannotOpenOutput {
-            name: name.as_slice().into(),
-        });
-    }
-    for &code_unit in &st.shipout.write_prefix[stream] {
-        output_putc(handle, code_unit as u8);
-    }
-    st.shipout.write_file[stream] = handle;
-    Ok(())
 }

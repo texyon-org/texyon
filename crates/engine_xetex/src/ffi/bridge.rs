@@ -169,6 +169,20 @@ pub(crate) fn output_open(path: &[u8], is_gz: bool) -> usize {
     OutputId::to_raw(with_bridge(|es| es.output_open(&path, is_gz)))
 }
 
+/// Writes `bytes` as the whole of output file `path`. Returns `false` on failure.
+pub(crate) fn publish_output(path: &[u8], bytes: &[u8]) -> bool {
+    let path = String::from_utf8_lossy(path);
+    record_written(&path);
+    with_bridge(|es| {
+        let Some(id) = es.output_open(&path, false) else {
+            return false;
+        };
+        let write_failed = es.output_write(id, bytes);
+        let close_failed = es.output_close(id);
+        !write_failed && !close_failed
+    })
+}
+
 pub(crate) fn directory_exists(dir: &[u8]) -> bool {
     let dir = String::from_utf8_lossy(dir);
     holds_directory(&dir) || with_bridge(|es| es.directory_exists(&dir))

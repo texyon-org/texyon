@@ -305,8 +305,15 @@ fn warn_char(st: &mut EngineState, c: i32) {
 }
 
 pub(crate) fn log_putc(st: &mut EngineState, byte: u8) {
-    output_putc(st.shipout.log_file, byte);
-    st.shipout.log_bytes += 1;
+    if let Some(log) = &mut st.shipout.log {
+        log.push(byte);
+    }
+}
+
+fn write_putc(st: &mut EngineState, stream: u8, byte: u8) {
+    if let Some(file) = &mut st.shipout.write_file[usize::from(stream)] {
+        file.push(byte);
+    }
 }
 
 pub(crate) fn print_ln(st: &mut EngineState) {
@@ -328,8 +335,7 @@ pub(crate) fn print_ln(st: &mut EngineState) {
         }
         Selector::NoPrint | Selector::Pseudo | Selector::NewString => {}
         Selector::File(j) => {
-            output_putc(st.shipout.write_file[usize::from(j)], b'\n');
-            st.shipout.write_prefix[usize::from(j)].push(i32::from(b'\n'));
+            write_putc(st, j, b'\n');
         }
     }
 }
@@ -379,8 +385,7 @@ pub(crate) fn print_raw_char(st: &mut EngineState, s: impl Into<i32>, incr_offse
             }
         }
         Selector::File(j) => {
-            output_putc(st.shipout.write_file[usize::from(j)], s as u8);
-            st.shipout.write_prefix[usize::from(j)].push(s);
+            write_putc(st, j, s as u8);
         }
     }
     st.errors.tally += 1;

@@ -117,10 +117,8 @@ impl EngineBundle {
         st.random.clone_from(&self.random);
 
         let mut dvi = take(&mut st.shipout.dvi);
-        // Operation-scoped, so a rewind after an abort still says where its transcript began.
-        let log_resumed_at = st.shipout.log_resumed_at;
         st.shipout = self.shipout.clone();
-        st.shipout.log_resumed_at = log_resumed_at;
+        st.shipout.rewind_outputs();
         dvi.restore(&self.dvi);
         st.shipout.dvi = dvi;
 
@@ -145,19 +143,6 @@ impl EngineBundle {
 
     pub(crate) fn allocated_bytes(&self) -> usize {
         self.dvi.buffer_capacity()
-            + self
-                .shipout
-                .write_name
-                .iter()
-                .flatten()
-                .map(vec_bytes)
-                .sum::<usize>()
-            + self
-                .shipout
-                .write_prefix
-                .iter()
-                .map(vec_bytes)
-                .sum::<usize>()
             + vec_bytes(&self.native_text)
             + self
                 .synctex

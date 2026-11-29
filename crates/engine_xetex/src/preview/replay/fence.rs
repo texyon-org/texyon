@@ -42,11 +42,6 @@ impl ReplayFence {
             return None;
         }
         let shipout = &state.shipout;
-        if shipout.write_open.iter().enumerate().any(|(stream, open)| {
-            *open && shipout.write_name.get(stream).is_none_or(Option::is_none)
-        }) {
-            return None;
-        }
         let inputs = ReplayFenceInputs::capture(snapshot)?;
         let mut slots = Vec::new();
         for (slot, input) in state.input.input_file.iter().enumerate() {

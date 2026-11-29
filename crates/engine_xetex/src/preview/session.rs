@@ -327,9 +327,6 @@ pub struct EngineFrame {
     pub checkpoint_rungs_rejected: usize,
     /// A resumable tail remains after a viewport-bounded foreground edit.
     pub tail_pending: bool,
-    /// Transcript bytes of the previous operation this one's `.log` continues,
-    /// since a resumed run writes only what it executed.
-    pub log_resumed_at: Option<u64>,
     /// What this operation reported, in order.
     pub diagnostics: Vec<Diagnostic>,
     /// Diagnostics of the previous operation that come before this one's,
@@ -772,7 +769,6 @@ impl IncrementalXeTeXSession {
             checkpoint_rungs_dropped: checkpoint_activity.dropped,
             checkpoint_rungs_rejected: checkpoint_activity.rejected,
             tail_pending: false,
-            log_resumed_at: self.state.shipout.log_resumed_at,
             diagnostics: self.state.diagnostics.take(),
             diagnostics_resumed_at: self.state.diagnostics.resumed_at,
         };
@@ -899,7 +895,6 @@ fn run_document(
     } else {
         state.shipout.dvi.manifest.begin_operation();
     }
-    state.shipout.log_resumed_at = None;
     state.diagnostics.begin_operation();
     // Pictures may have changed since the last operation.
     forget_probed_pdfs();
@@ -1020,7 +1015,9 @@ fn run_locked<R>(
     operation: impl FnOnce(&mut EngineState) -> R,
 ) -> R {
     let _bridge = enter(api);
-    operation(state)
+    let result = operation(state);
+    state.shipout.publish_open_outputs();
+    result
 }
 
 #[cfg(test)]

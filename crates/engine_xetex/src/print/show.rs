@@ -27,7 +27,6 @@ use crate::memory::mem::{CONTRIB_HEAD, PAGE_HEAD, PAGE_INS_HEAD};
 use crate::memory::node::{AnyNode, NodePtr, PageInsNode};
 use crate::scanning::input::{InputName, TOKEN_LIST, TokenType, level_start};
 use crate::scanning::scan::{fetch_box, get_token, scan_register_num, scan_toks, the_toks};
-use crate::shipout::ensure_write_stream_open;
 use crate::state::EngineState;
 use crate::tables::save::{GroupCode, Saved};
 
@@ -587,11 +586,7 @@ fn show_to_stream(st: &mut EngineState) -> Result<(), Abort> {
     let Ok(stream) = u8::try_from(st.eqtb.int_par(IntPar::ShowStream)) else {
         return Ok(());
     };
-    let Some(&open) = st.shipout.write_open.get(usize::from(stream)) else {
-        return Ok(());
-    };
-    if open && stream < Selector::NoPrint.raw() {
-        ensure_write_stream_open(st, usize::from(stream))?;
+    if st.shipout.write_open(usize::from(stream)) && stream < Selector::NoPrint.raw() {
         st.shipout.selector = Selector::File(stream);
     }
     Ok(())

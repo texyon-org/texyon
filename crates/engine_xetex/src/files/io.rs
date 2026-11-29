@@ -16,11 +16,12 @@ use crate::base::utf8::{BYTES_FROM_UTF8, OFFSETS_FROM_UTF8, next_utf8_char};
 use crate::engine::output_file_extension;
 use crate::ffi::bridge::{
     FileFormat, directory_exists, input_open, input_open_primary, last_input_abspath,
-    last_input_found, output_close, output_flush, output_open,
+    last_input_found, output_flush, output_open,
 };
 pub(crate) use crate::ffi::bridge::{input_close, input_seek};
 use crate::ffi::teckit_icu::FontMappingHandle;
 use crate::files::input_file::{Decoder, Encoding, IcuConverter, InputFile};
+use crate::files::output_file::OutputFile;
 use crate::print::diagnostic::warn_host;
 use crate::print::errors::{Abort, FilePrompt, prompt_file_name};
 use crate::print::{
@@ -34,7 +35,7 @@ use crate::scanning::scan::{
     finish_line, get_x_token, scan_four_bit_int, scan_optional_equals, scan_toks,
 };
 use crate::shipout::synctex::{synctex_start_input, synctex_terminate};
-use crate::shipout::{ensure_write_stream_open, finalize_dvi_file};
+use crate::shipout::{close_write_stream, finalize_dvi_file};
 use crate::state::EngineState;
 use crate::tables::string_pool::StringsState;
 
@@ -782,13 +783,10 @@ pub(crate) fn open_log_file(st: &mut EngineState) -> Result<(), Abort> {
 
     let log_path = pack_job_name(st, ".log")?;
 
-    let handle = output_open(&log_path, false);
-    if handle == INVALID_HANDLE {
+    let Some(log) = OutputFile::create(&log_path) else {
         return Err(Abort::Internal("cannot open log file output"));
-    }
-    st.shipout.log_file = handle;
-    st.shipout.log_bytes = 0;
-    st.shipout.log_resumed_at = None;
+    };
+    st.shipout.log = Some(log);
 
     st.strings.texmf_log_name = make_name_string(st, &log_path)?;
     st.shipout.selector = Selector::LogOnly;
@@ -810,25 +808,13 @@ pub(crate) fn open_log_file(st: &mut EngineState) -> Result<(), Abort> {
     Ok(())
 }
 
-/// Recreates bridge-owned output handles after restoring a resident checkpoint.
+/// Recreates the XDV handle after restoring a resident checkpoint.
 ///
 /// Checkpoints keep the logical output state, but bridge handles and
 /// diagnostic pointers are valid only for the operation that created them.
 pub(crate) fn reopen_resident_outputs(st: &mut EngineState) -> Result<(), Abort> {
     st.diagnostics.resume_after(st.shipout.diagnostics_issued);
-    st.shipout.write_file = [INVALID_HANDLE; 16];
-    st.shipout.log_file = INVALID_HANDLE;
     st.shipout.dvi.file = INVALID_HANDLE;
-
-    if st.errors.log_opened {
-        let log_path = pack_job_name(st, ".log")?;
-        let handle = output_open(&log_path, false);
-        if handle == INVALID_HANDLE {
-            return Err(Abort::Internal("cannot reopen log file output"));
-        }
-        st.shipout.log_file = handle;
-        st.shipout.log_resumed_at = Some(st.shipout.log_bytes);
-    }
 
     if st.shipout.output_file_name != StrNumber::NONE {
         let dvi_path = pack_job_name(st, output_file_extension(st))?;
@@ -844,10 +830,7 @@ pub(crate) fn reopen_resident_outputs(st: &mut EngineState) -> Result<(), Abort>
 
 pub(crate) fn close_files_and_terminate(st: &mut EngineState) -> Result<(), Abort> {
     for k in 0usize..=15 {
-        if st.shipout.write_open[k] {
-            ensure_write_stream_open(st, k)?;
-            output_close(st.shipout.write_file[k]);
-        }
+        close_write_stream(st, k);
     }
 
     // Routed through the journaling setter so a rewind restores `\newlinechar`.
@@ -858,7 +841,9 @@ pub(crate) fn close_files_and_terminate(st: &mut EngineState) -> Result<(), Abor
 
     if st.errors.log_opened {
         log_putc(st, b'\n');
-        output_close(st.shipout.log_file);
+        if let Some(log) = st.shipout.log.take() {
+            log.publish();
+        }
         st.shipout.selector = st.shipout.selector.without_log();
         if st.shipout.selector == Selector::TermOnly {
             print_nl(st, "Transcript written on ");
