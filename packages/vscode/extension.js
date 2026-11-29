@@ -97,7 +97,10 @@ class PreviewSession {
   track(document) {
     const logical = this.logicalPath(document);
     if (logical === null) return false;
-    this.sources.track(logical, () => document.getText());
+    this.sources.track(logical, {
+      text: () => document.getText(),
+      slice: (from, to) => document.getText(new vscode.Range(document.positionAt(from), document.positionAt(to)))
+    });
     return true;
   }
 
