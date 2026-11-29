@@ -5,30 +5,9 @@ use std::sync::Arc;
 
 use texyon_bridge_core::{EOF, InputId};
 
-use crate::ffi::bridge::{disk_close, disk_read, disk_rewind};
+use crate::ffi::bridge::disk_read_whole;
 use crate::ffi::teckit_icu::with_c_str;
 use crate::preview::replay::adapter::{self, MemoryInputId};
-
-/// Bytes read from disk per refill.
-const DISK_CHUNK: usize = 16 * 1024;
-
-/// Where an open input's bytes come from.
-#[derive(Clone, Copy)]
-pub(crate) enum InputSource {
-    Disk(InputId),
-    /// A file of the installed source snapshot.
-    Memory(MemoryInputId),
-}
-
-impl InputSource {
-    /// The source behind a bridge or replay handle, `None` for the invalid handle.
-    pub(crate) fn from_handle(handle: usize) -> Option<Self> {
-        match MemoryInputId::from_handle(handle) {
-            Some(id) => Some(InputSource::Memory(id)),
-            None => InputId::from_raw(handle).map(InputSource::Disk),
-        }
-    }
-}
 
 /// A fixed-width encoding the engine decodes itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,23 +101,21 @@ impl Drop for IcuConverter {
     }
 }
 
-/// An open input file with its decoding state.
+/// An open input file: its whole contents and how they decode.
 pub(crate) struct InputFile {
-    source: InputSource,
     pub(crate) decoder: Decoder,
     /// The last line ended at a CR, so a LF right after it belongs to that line.
     pub(crate) pending_lf: bool,
     /// A UTF-16 unit read past an unpaired high surrogate, returned next.
     pub(crate) saved: Option<i32>,
-    /// Bytes read ahead. A memory source holds its whole file here.
     bytes: Arc<[u8]>,
     pos: usize,
     /// Furthest position reached in `bytes`.
     reached: usize,
-    /// File offset of `bytes[0]`.
-    offset: usize,
-    /// Whether a memory source has loaded its file.
-    loaded: bool,
+    /// The replay entry of a snapshot file, whose reads fences depend on.
+    replay: Option<MemoryInputId>,
+    /// The bridge reported a failure when the file was read and closed at open.
+    close_failed: bool,
 }
 
 /// What a replay fence keeps of an open snapshot input.
@@ -151,18 +128,32 @@ pub(crate) struct InputFileCheckpoint {
 }
 
 impl InputFile {
-    /// An unread file decoded as raw bytes.
-    pub(crate) fn new(source: InputSource) -> Self {
+    /// The file behind a bridge or replay handle, `None` for the invalid handle.
+    /// A bridge file is read whole and its handle closed.
+    pub(crate) fn open(handle: usize) -> Option<Self> {
+        if let Some(id) = MemoryInputId::from_handle(handle) {
+            let (bytes, pos) = adapter::contents(id);
+            return Some(Self::over(bytes, pos, Some(id), false));
+        }
+        let (bytes, close_failed) = disk_read_whole(InputId::from_raw(handle)?);
+        Some(Self::over(Arc::from(bytes), 0, None, close_failed))
+    }
+
+    fn over(
+        bytes: Arc<[u8]>,
+        pos: usize,
+        replay: Option<MemoryInputId>,
+        close_failed: bool,
+    ) -> Self {
         InputFile {
-            source,
             decoder: Decoder::Plain(Encoding::Raw),
             pending_lf: false,
             saved: None,
-            bytes: Arc::from([]),
-            pos: 0,
-            reached: 0,
-            offset: 0,
-            loaded: false,
+            bytes,
+            pos,
+            reached: pos,
+            replay,
+            close_failed,
         }
     }
 
@@ -174,13 +165,8 @@ impl InputFile {
                 self.pos += 1;
                 i32::from(byte)
             }
-            None => self.getc_after_refill(),
+            None => EOF,
         }
-    }
-
-    #[cold]
-    fn getc_after_refill(&mut self) -> i32 {
-        if self.refill() { self.getc() } else { EOF }
     }
 
     /// Steps back over the byte the last [`Self::getc`] returned.
@@ -188,55 +174,16 @@ impl InputFile {
         self.pos -= 1;
     }
 
-    fn refill(&mut self) -> bool {
-        self.reached = self.reached.max(self.pos);
-        match self.source {
-            InputSource::Disk(id) => {
-                let mut chunk = vec![0; DISK_CHUNK];
-                let n = disk_read(id, &mut chunk);
-                chunk.truncate(n);
-                self.offset += self.bytes.len();
-                self.bytes = Arc::from(chunk);
-                self.pos = 0;
-                self.reached = 0;
-                n > 0
-            }
-            InputSource::Memory(id) => {
-                if self.loaded {
-                    return false;
-                }
-                let (bytes, position) = adapter::contents(id);
-                self.bytes = bytes;
-                self.pos = position;
-                self.reached = position;
-                self.loaded = true;
-                self.pos < self.bytes.len()
-            }
-        }
-    }
-
     /// Goes back to the start of the file, as after a seek to 0.
     pub(crate) fn rewind(&mut self) {
         self.reached = self.reached.max(self.pos);
-        if self.offset == 0 {
-            self.pos = 0;
-            return;
-        }
-        if let InputSource::Disk(id) = self.source {
-            disk_rewind(id);
-            self.bytes = Arc::from([]);
-            self.pos = 0;
-            self.reached = 0;
-            self.offset = 0;
-        }
+        self.pos = 0;
     }
 
     /// Hands the read position to the replay sources, so fences see what the
-    /// engine has read. Disk sources need nothing.
+    /// engine has read. Bridge files need nothing.
     pub(crate) fn sync(&mut self) {
-        if let InputSource::Memory(id) = self.source
-            && self.loaded
-        {
+        if let Some(id) = self.replay {
             self.reached = self.reached.max(self.pos);
             adapter::sync(id, self.pos, self.reached);
         }
@@ -245,19 +192,16 @@ impl InputFile {
     /// Closes the file. Returns `true` on a serious internal close error.
     pub(crate) fn close(mut self) -> bool {
         self.sync();
-        match self.source {
-            InputSource::Disk(id) => disk_close(id),
-            InputSource::Memory(id) => adapter::close_memory(id),
+        match self.replay {
+            Some(id) => adapter::close_memory(id),
+            None => self.close_failed,
         }
     }
 
     /// The fence checkpoint of a snapshot input decoded by the engine itself.
     pub(crate) fn checkpoint(&self) -> Option<InputFileCheckpoint> {
-        let InputSource::Memory(id) = self.source else {
-            return None;
-        };
         Some(InputFileCheckpoint {
-            id,
+            id: self.replay?,
             encoding: self.decoder.plain()?,
             pending_lf: self.pending_lf,
             saved: self.saved,
@@ -266,11 +210,12 @@ impl InputFile {
 
     /// Reopens a checkpointed input at the position the sources were restored to.
     pub(crate) fn restore(checkpoint: &InputFileCheckpoint) -> Self {
+        let (bytes, pos) = adapter::contents(checkpoint.id);
         InputFile {
             decoder: Decoder::Plain(checkpoint.encoding),
             pending_lf: checkpoint.pending_lf,
             saved: checkpoint.saved,
-            ..InputFile::new(InputSource::Memory(checkpoint.id))
+            ..Self::over(bytes, pos, Some(checkpoint.id), false)
         }
     }
 }

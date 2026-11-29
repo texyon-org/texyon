@@ -20,7 +20,7 @@ use crate::ffi::bridge::{
 };
 pub(crate) use crate::ffi::bridge::{input_close, input_seek};
 use crate::ffi::teckit_icu::FontMappingHandle;
-use crate::files::input_file::{Decoder, Encoding, IcuConverter, InputFile, InputSource};
+use crate::files::input_file::{Decoder, Encoding, IcuConverter, InputFile};
 use crate::print::diagnostic::warn_host;
 use crate::print::errors::{Abort, FilePrompt, prompt_file_name};
 use crate::print::{
@@ -146,7 +146,7 @@ pub(crate) fn open_input_file(
     } else {
         input_open(path, filefmt, false)
     };
-    let source = InputSource::from_handle(handle)?;
+    let file = InputFile::open(handle)?;
 
     let name = if filefmt == FileFormat::TexyonPrimary {
         path.to_vec()
@@ -154,7 +154,7 @@ pub(crate) fn open_input_file(
         last_found_name(path)
     };
     let abspath = last_input_abspath();
-    Some((InputFile::new(source), FoundInput { name, abspath }))
+    Some((file, FoundInput { name, abspath }))
 }
 
 /// The name the last input asked as `path` was found under, as kpathsea returns it.

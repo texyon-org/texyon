@@ -130,18 +130,12 @@ pub(crate) fn input_get_mtime(handle: usize) -> libc::time_t {
     with_bridge(|es| es.input_get_mtime(input_id(handle))) as libc::time_t
 }
 
-/// Reads up to `buf.len()` bytes of `id`. Returns 0 at its end or after a reported failure.
-pub(crate) fn disk_read(id: InputId, buf: &mut [u8]) -> usize {
-    with_bridge(|es| es.input_read_some(id, buf))
-}
-
-pub(crate) fn disk_rewind(id: InputId) {
-    with_bridge(|es| es.input_seek(id, SeekFrom::Start(0)));
-}
-
-/// Returns `true` on a serious internal close error.
-pub(crate) fn disk_close(id: InputId) -> bool {
-    with_bridge(|es| es.input_close(id))
+/// Reads all of `id` and closes it. The flag is `true` on a serious internal close error.
+pub(crate) fn disk_read_whole(id: InputId) -> (Vec<u8>, bool) {
+    with_bridge(|es| {
+        let bytes = es.input_read_to_end(id);
+        (bytes, es.input_close(id))
+    })
 }
 
 #[must_use]

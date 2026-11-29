@@ -844,16 +844,13 @@ impl<'h> BridgeHost<'h> {
         result
     }
 
-    /// Read up to `buf.len()` bytes of an input. Returns 0 at its end or after
-    /// reporting a failure.
-    pub fn read_input_some(&mut self, handle: &mut InputHandle, buf: &mut [u8]) -> usize {
-        match handle.read(buf) {
-            Ok(n) => n,
-            Err(e) => {
-                tt_warning!(self.status, "read failed"; e.into());
-                0
-            }
+    /// The rest of an input, up to a failure, which is reported.
+    pub fn read_input_to_end(&mut self, handle: &mut InputHandle) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(handle.get_size().unwrap_or(0));
+        if let Err(e) = handle.read_to_end(&mut bytes) {
+            tt_warning!(self.status, "read failed"; e.into());
         }
+        bytes
     }
 
     /// Close an input, reporting its digest. Returns true on failure.
@@ -1052,11 +1049,10 @@ impl<'a, 'h> CoreBridgeState<'a, 'h> {
         self.get_input(handle).read(buf).map_err(Error::from)
     }
 
-    /// Read up to `buf.len()` bytes of an input. Returns 0 at its end or after
-    /// reporting a failure.
-    pub fn input_read_some(&mut self, id: InputId, buf: &mut [u8]) -> usize {
+    /// The rest of an input, up to a failure, which is reported.
+    pub fn input_read_to_end(&mut self, id: InputId) -> Vec<u8> {
         let handle = self.input_handles[id.idx()].as_mut().unwrap();
-        self.host.read_input_some(handle, buf)
+        self.host.read_input_to_end(handle)
     }
 
     /// Get one byte from an input, or `None` at its end or after reporting a failure.
