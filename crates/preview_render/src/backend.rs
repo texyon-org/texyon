@@ -113,7 +113,7 @@ pub struct FontStyle {
     pub extend: f32,
     /// Horizontal slant/shear.
     pub slant: f32,
-    /// Synthetic emboldening in font-space units.
+    /// Synthetic bold stroke width in user-space big points.
     pub embolden: f32,
     /// Use vertical native-font layout.
     pub vertical: bool,

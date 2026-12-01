@@ -193,9 +193,10 @@ int pr_backend_glyphs(struct pr_backend *backend, int font_id, float size,
         }
         fz_fill_text(backend->ctx, backend->device, text, fz_identity,
             fz_device_rgb(backend->ctx), rgba, rgba[3], fz_default_color_params);
-        if (embolden > 0.0f) {
+        if (embolden > 0.0f && count > 0) {
             stroke = fz_new_stroke_state(backend->ctx);
-            stroke->linewidth = size * embolden;
+            /* User-space width, as in PDF. */
+            stroke->linewidth = embolden * fz_matrix_expansion(transforms[0]);
             stroke->linejoin = FZ_LINEJOIN_ROUND;
             fz_stroke_text(backend->ctx, backend->device, text, stroke,
                 fz_identity, fz_device_rgb(backend->ctx), rgba, rgba[3],

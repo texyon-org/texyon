@@ -500,44 +500,49 @@ mod tests {
     }
 
     #[test]
-    fn emits_synthetic_bold_glyph_outlines() {
+    fn synthetic_bold_strokes_at_the_xdv_width_in_user_space() {
         let bytes = std::fs::read("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf").unwrap();
         let resource = crate::Resource::from_bytes(bytes);
         let mut backend = MupdfBackend::new().unwrap();
         let font = backend
             .register_font(resource.identity, &resource.bytes, 0)
             .unwrap();
-        let render = |backend: &mut MupdfBackend, embolden| {
-            backend.begin_page(100.0, 120.0).unwrap();
+        let mut ink_width = |scale: f32, embolden: f32| {
+            backend.begin_page(200.0, 120.0).unwrap();
             backend
                 .fill_glyphs(
                     font,
                     20.0,
                     &[PositionedGlyph {
-                        glyph_id: 36,
-                        transform: positioned(10.0, 30.0),
+                        glyph_id: 43,
+                        transform: Matrix {
+                            a: scale,
+                            d: -scale,
+                            ..positioned(20.0, 90.0)
+                        },
                     }],
                     Color::BLACK,
                     FontStyle { embolden, ..PLAIN },
                 )
                 .unwrap();
-            String::from_utf8(backend.finish_page().unwrap()).unwrap()
+            let svg = backend.finish_page().unwrap();
+            let pixmap = backend.rasterize_svg(&svg, 144.0).unwrap();
+            let columns: Vec<usize> = (0..pixmap.width)
+                .filter(|&x| {
+                    (0..pixmap.height).any(|y| {
+                        let at = (y * pixmap.width + x) * pixmap.components;
+                        pixmap.samples[at] < 128
+                    })
+                })
+                .collect();
+            columns.last().unwrap() - columns.first().unwrap()
         };
-        let regular_svg = render(&mut backend, 0.0);
-        let bold_svg = render(&mut backend, 0.1);
-        assert!(bold_svg.contains("path"));
-        let regular = backend
-            .rasterize_svg(regular_svg.as_bytes(), 144.0)
-            .unwrap();
-        let bold = backend.rasterize_svg(bold_svg.as_bytes(), 144.0).unwrap();
-        let ink = |pixmap: &Pixmap| {
-            pixmap
-                .samples
-                .chunks_exact(pixmap.components)
-                .filter(|pixel| pixel[..3] != [255, 255, 255])
-                .count()
-        };
-        assert!(ink(&bold) > ink(&regular));
+        let regular = ink_width(1.0, 0.0);
+        let bold = ink_width(1.0, 2.0);
+        assert!((3..=5).contains(&(bold - regular)), "{regular} -> {bold}");
+        let regular = ink_width(2.0, 0.0);
+        let bold = ink_width(2.0, 2.0);
+        assert!((7..=9).contains(&(bold - regular)), "{regular} -> {bold}");
     }
 
     #[test]
