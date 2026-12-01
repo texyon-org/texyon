@@ -69,12 +69,15 @@ impl<P: ResourceProvider> XdvEvents for Walker<'_, P> {
         {
             return Ok(());
         }
-        if contents == b"pdf:code" || contents.starts_with(b"pdf:code ") {
-            let payload = &contents[b"pdf:code".len()..];
-            let run =
-                self.state
-                    .pdf_graphics
-                    .run(payload.strip_prefix(b" ").unwrap_or(payload), x, y);
+        if let Some((payload, direct)) = pdf_content(contents) {
+            // `pdf:code` is `pdf:literal direct`: it draws where the last transform left
+            // the origin, and only a plain `pdf:literal` moves to the pen first.
+            let (x, y) = if direct {
+                self.state.pdf_graphics.origin()
+            } else {
+                (x, y)
+            };
+            let run = self.state.pdf_graphics.run(payload, x, y);
             self.state.color = self.state.pdf_graphics.fill;
             self.append_pdf_operations(run.operations)?;
             for name in run.supported {
@@ -112,8 +115,9 @@ impl<P: ResourceProvider> XdvEvents for Walker<'_, P> {
         {
             return Ok(());
         }
+        // `pdf:link` rather than `pdf`, so a report names the special that was skipped.
         let name = text
-            .and_then(|text| text.split([' ', ':', '=']).next())
+            .and_then(|text| text.split([' ', '=', '[', '<', '(']).next())
             .filter(|name| !name.is_empty())
             .unwrap_or("non-utf8-special");
         self.unsupported(name)
@@ -367,5 +371,30 @@ impl<P: ResourceProvider> XdvEvents for Walker<'_, P> {
             self.state.ledger.record_supported("rule");
         }
         Ok(())
+    }
+}
+
+/// What follows `word` in `bytes`, when the word stands alone there.
+fn after_word<'a>(bytes: &'a [u8], word: &[u8]) -> Option<&'a [u8]> {
+    let rest = bytes.strip_prefix(word)?;
+    (rest.is_empty() || rest[0].is_ascii_whitespace()).then(|| rest.trim_ascii_start())
+}
+
+/// The content of a `pdf:code` or `pdf:literal` special, and whether it is direct.
+fn pdf_content(contents: &[u8]) -> Option<(&[u8], bool)> {
+    if let Some(payload) = after_word(contents, b"pdf:code") {
+        return Some((payload, true));
+    }
+    let mut payload = after_word(contents, b"pdf:literal")?;
+    let mut direct = false;
+    loop {
+        if let Some(rest) = after_word(payload, b"direct") {
+            direct = true;
+            payload = rest;
+        } else if let Some(rest) = after_word(payload, b"reverse") {
+            payload = rest;
+        } else {
+            return Some((payload, direct));
+        }
     }
 }

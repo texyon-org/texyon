@@ -1067,3 +1067,54 @@ fn background_fills_the_page_beneath_its_content() {
     let white = renderer.analyze(special_xdv(&["pdf:bgcolor [1]"])).unwrap();
     assert!(white.plans[0].operations.is_empty());
 }
+
+#[test]
+fn pdf_color_specials_push_and_pop_the_color() {
+    let mut xdv = XdvBuilder::new(1000);
+    xdv.begin_page();
+    xdv.special("pdf:bc [1 0 0]")
+        .set_rule(10, 10)
+        .special("pdf:ec")
+        .set_rule(10, 10)
+        .end_page();
+    let analysis = HotRenderer::new(())
+        .analyze(Arc::from(xdv.finish()))
+        .unwrap();
+    let colors: Vec<_> = analysis.plans[0]
+        .operations
+        .iter()
+        .filter_map(|operation| match operation {
+            DrawOperation::Rule { color, .. } => Some(*color),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(colors, [Color::rgb(1.0, 0.0, 0.0), Color::BLACK]);
+    assert!(analysis.plans[0].unsupported.is_empty());
+}
+
+#[test]
+fn pdf_code_draws_at_the_origin_and_literal_at_the_pen() {
+    let mut xdv = XdvBuilder::new(1000);
+    xdv.begin_page();
+    let mut right = vec![146];
+    // One inch, 72.27 pt.
+    right.extend((72i32 * 65_536 + 17_695).to_be_bytes());
+    xdv.raw(&right)
+        .special("pdf:code 0 0 m 1 0 l S")
+        .special("pdf:literal direct 0 0 m 1 0 l S")
+        .special("pdf:literal 0 0 m 1 0 l S")
+        .end_page();
+    let analysis = HotRenderer::new(())
+        .analyze(Arc::from(xdv.finish()))
+        .unwrap();
+    let offsets: Vec<_> = analysis.plans[0]
+        .operations
+        .iter()
+        .filter_map(|operation| match operation {
+            DrawOperation::PathStroke { transform, .. } => Some(transform.e.round()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(offsets, [72.0, 72.0, 144.0]);
+    assert!(analysis.plans[0].unsupported.is_empty());
+}

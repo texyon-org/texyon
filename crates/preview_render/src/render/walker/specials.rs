@@ -133,12 +133,23 @@ impl<P: ResourceProvider> Walker<'_, P> {
             keyword,
             "out"
                 | "outline"
+                | "article"
+                | "art"
+                | "bead"
+                | "thread"
+                | "link"
+                | "nolink"
+                | "object"
+                | "stream"
+                | "trailerid"
+                | "tounicode"
+                | "names"
+                | "annot"
+                | "annotate"
                 | "ann"
                 | "obj"
                 | "put"
                 | "close"
-                | "bcolor"
-                | "ecolor"
                 | "docinfo"
                 | "docview"
                 | "pagesize"
@@ -225,6 +236,35 @@ impl<P: ResourceProvider> Walker<'_, P> {
                 }
                 None => self.unsupported("malformed-background")?,
             }
+            return Ok(true);
+        }
+        let keyword = |names: &[&str]| {
+            names
+                .iter()
+                .find_map(|name| keyword_args(text, &format!("pdf:{name}")))
+        };
+        if let Some(args) = keyword(&["bcolor", "bc", "begincolor", "bgray", "bg", "begingray"]) {
+            let (fill, stroke) = parse_pdfm_fill_stroke(args, self.state.pdf_graphics.colors());
+            self.state
+                .color_stack
+                .push(self.state.pdf_graphics.colors());
+            self.set_colors(fill, stroke);
+            self.state.ledger.record_supported("pdf-color");
+            return Ok(true);
+        }
+        if let Some(args) = keyword(&["scolor", "sc", "setcolor"]) {
+            let (fill, stroke) = parse_pdfm_fill_stroke(args, self.state.pdf_graphics.colors());
+            self.set_colors(fill, stroke);
+            self.state.ledger.record_supported("pdf-color");
+            return Ok(true);
+        }
+        if keyword(&["ecolor", "ec", "endcolor", "egray", "eg", "endgray"]).is_some() {
+            let Some((fill, stroke)) = self.state.color_stack.pop() else {
+                self.unsupported("color-stack-underflow")?;
+                return Ok(true);
+            };
+            self.set_colors(fill, stroke);
+            self.state.ledger.record_supported("pdf-color");
             return Ok(true);
         }
         if let Some(args) = keyword_args(text, "pdfcolorstackinit") {
@@ -349,43 +389,101 @@ fn parse_color_spec(spec: &str) -> Option<Color> {
     }
 }
 
-/// A color as dvipdfmx's `spc_read_color_pdf` reads it: an optional device color space
-/// name, then one, three or four numbers, bracketed or not, or a dvips color name.
+/// A whole special argument as one color, ignoring anything after it as dvipdfmx does.
 fn parse_pdfm_color(args: &str) -> Option<Color> {
-    let args = args.trim();
-    let (space, rest) = match args.strip_prefix('/') {
-        Some(named) => {
-            let end = named.find([' ', '[']).unwrap_or(named.len());
-            (Some(&named[..end]), &named[end..])
+    read_pdfm_color(args).map(|(color, _)| color)
+}
+
+/// One color from the front of `args` as dvipdfmx's `spc_read_color_pdf` reads it, and
+/// the rest: an optional device color space name, then one, three or four numbers,
+/// bracketed or not, or a dvips color name.
+fn read_pdfm_color(args: &str) -> Option<(Color, &str)> {
+    let mut rest = args.trim_start();
+    let mut expected = None;
+    if let Some(named) = rest.strip_prefix('/') {
+        let end = named.find([' ', '[']).unwrap_or(named.len());
+        expected = Some(match &named[..end] {
+            "DeviceGray" => 1,
+            "DeviceRGB" => 3,
+            "DeviceCMYK" => 4,
+            _ => return None,
+        });
+        rest = named[end..].trim_start();
+    }
+    let (inner, after) = match rest.strip_prefix('[') {
+        Some(open) => {
+            let close = open.find(']')?;
+            (&open[..close], &open[close + 1..])
         }
-        None => (None, args),
-    };
-    let rest = rest.trim();
-    let inner = match rest.strip_prefix('[') {
-        Some(open) => open.strip_suffix(']')?,
-        None => rest,
+        None => {
+            // Unbracketed, the color is as many numbers as lead the argument, up to four.
+            let numbers = rest
+                .split_whitespace()
+                .take(4)
+                .take_while(|token| token.parse::<f32>().is_ok())
+                .count();
+            let end = rest
+                .split_whitespace()
+                .nth(numbers.max(1))
+                .map_or(rest.len(), |next| {
+                    next.as_ptr() as usize - rest.as_ptr() as usize
+                });
+            (&rest[..end], &rest[end..])
+        }
     };
     let values: Vec<f32> = inner
         .split_whitespace()
-        .map_while(|value| value.parse().ok())
-        .collect();
-    let expected = match space {
-        None => None,
-        Some("DeviceGray") => Some(1),
-        Some("DeviceRGB") => Some(3),
-        Some("DeviceCMYK") => Some(4),
-        Some(_) => return None,
-    };
+        .map(|value| value.parse().ok())
+        .collect::<Option<_>>()
+        .unwrap_or_default();
     if expected.is_some_and(|count| count != values.len()) {
         return None;
     }
-    match values[..] {
-        [gray] => Some(Color::gray(gray)),
-        [red, green, blue] => Some(Color::rgb(red, green, blue)),
-        [cyan, magenta, yellow, black] => Some(Color::cmyk(cyan, magenta, yellow, black)),
-        [] if space.is_none() => Color::dvips_named(inner.split_whitespace().next()?),
-        _ => None,
+    let color = match values[..] {
+        [gray] => Color::gray(gray),
+        [red, green, blue] => Color::rgb(red, green, blue),
+        [cyan, magenta, yellow, black] => Color::cmyk(cyan, magenta, yellow, black),
+        [] if expected.is_none() => Color::dvips_named(inner.trim())?,
+        _ => return None,
+    };
+    Some((color, after))
+}
+
+/// The fill and stroke colors of `pdf:bcolor` or `pdf:scolor`. Like dvipdfmx, a color
+/// that does not read keeps the current one.
+fn parse_pdfm_fill_stroke(args: &str, current: (Color, Color)) -> (Color, Color) {
+    let (mut fill, mut stroke) = current;
+    let args = args.trim_start();
+    if args.starts_with(['f', 's']) {
+        let mut rest = args;
+        loop {
+            let target = if let Some(after) = rest.strip_prefix("fill") {
+                rest = after;
+                &mut fill
+            } else if let Some(after) = rest.strip_prefix("stroke") {
+                rest = after;
+                &mut stroke
+            } else {
+                // dvipdfmx loops forever here, so stopping is all that can match it.
+                break;
+            };
+            let Some((color, after)) = read_pdfm_color(rest) else {
+                break;
+            };
+            *target = color;
+            rest = after.trim_start();
+        }
+        return (fill, stroke);
     }
+    let Some((color, rest)) = read_pdfm_color(args) else {
+        return current;
+    };
+    fill = color;
+    stroke = match rest.trim() {
+        "" => color,
+        more => read_pdfm_color(more).map_or(stroke, |(color, _)| color),
+    };
+    (fill, stroke)
 }
 
 /// Byte range inside the first parenthesis group, running to the end when unclosed.
@@ -594,6 +692,24 @@ mod tests {
         assert_eq!(parse_pdfm_color("/DeviceRGB [1 0]"), None);
         assert_eq!(parse_pdfm_color("[1 0"), None);
         assert_eq!(parse_pdfm_color("/Pattern @p"), None);
+    }
+
+    #[test]
+    fn pdf_fill_and_stroke_colors_read_as_dvipdfmx_reads_them() {
+        let red = Color::rgb(1.0, 0.0, 0.0);
+        let blue = Color::rgb(0.0, 0.0, 1.0);
+        let current = (Color::BLACK, Color::BLACK);
+        let read = |args| parse_pdfm_fill_stroke(args, current);
+        assert_eq!(read(" [1 0 0]"), (red, red));
+        assert_eq!(
+            read(" 1 0 0 0 0 1"),
+            (Color::cmyk(1.0, 0.0, 0.0, 0.0), Color::BLACK)
+        );
+        assert_eq!(read(" [1 0 0] [0 0 1]"), (red, blue));
+        assert_eq!(read(" stroke [0 0 1]"), (Color::BLACK, blue));
+        assert_eq!(read(" fill [1 0 0] stroke 0 0 1"), (red, blue));
+        assert_eq!(read(" [0.5]"), (Color::gray(0.5), Color::gray(0.5)));
+        assert_eq!(read(" frobnicate"), current);
     }
 
     #[test]
