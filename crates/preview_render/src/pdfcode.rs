@@ -98,6 +98,11 @@ impl PdfGraphics {
         .concat(self.ctm)
     }
 
+    /// The pen position of the last transform.
+    pub(crate) fn origin(&self) -> (i32, i32) {
+        (self.gh, self.gv)
+    }
+
     /// A DVI position in big points from the page's top-left corner.
     pub(crate) fn page_point(&self, pen_x: i32, pen_y: i32) -> (f32, f32) {
         let Matrix { e, f, .. } = self.current_transform(pen_x, pen_y);

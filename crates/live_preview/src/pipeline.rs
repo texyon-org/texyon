@@ -3,13 +3,16 @@ use std::{fmt, sync::Arc, time::Instant};
 use crate::processor::elapsed_ms;
 
 use texyon_preview_protocol::{OperationMetrics, UpdateOutcome};
-use texyon_preview_render::{Backend, HotRenderer, PageSvg, RenderError, ResourceProvider};
+use texyon_preview_render::{
+    Backend, HotRenderer, PageSvg, PageVisual, RenderError, ResourceProvider,
+};
 
 use texyon_engine_xetex::SyncIndex;
 
 use super::{
-    AssembledDocument, DocumentAssembler, DocumentFragment, FrameHeader, FrameId, FramePhase,
-    FrameSink, PreviewPublisher, PublicationError, RequestSeq, SourceRevision, XdvAssemblyError,
+    AssembledDocument, CollectingSink, DocumentAssembler, DocumentFragment, FrameHeader, FrameId,
+    FramePhase, FrameSink, PreviewPublisher, PublicationError, RequestSeq, SourceRevision,
+    XdvAssemblyError,
 };
 
 /// Assembly, analysis/render, or atomic publication failure.
@@ -84,6 +87,27 @@ impl<P: ResourceProvider, B: Backend> PreviewPipeline<P, B> {
             .render_retained(page_indices, &mut self.backend);
         self.backend.set_raster(None)?;
         rendered
+    }
+
+    /// Publish one complete XDV with no host, for drawing its pages with [`Self::rasterize`].
+    pub fn load(
+        &mut self,
+        xdv: &[u8],
+    ) -> Result<Vec<PageVisual>, PreviewPipelineError<std::convert::Infallible>> {
+        self.draw_on_demand();
+        self.process_complete(
+            &mut CollectingSink::default(),
+            xdv,
+            SourceRevision::ZERO,
+            RequestSeq::ZERO,
+            FramePhase::Foreground,
+            UpdateOutcome::Complete,
+        )?;
+        Ok(self
+            .renderer
+            .last_completed()
+            .map(|(pages, _)| pages.to_vec())
+            .unwrap_or_default())
     }
 
     /// Last document whose complete differential frame reached the sink.
@@ -382,6 +406,28 @@ mod tests {
                 .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
             assert!(pages.iter().all(|page| page.svg.contains("<svg")));
         }
+    }
+
+    #[cfg(all(feature = "preview-mupdf", target_os = "linux"))]
+    #[test]
+    fn loaded_document_draws_every_page() {
+        let mut pipeline = PreviewPipeline::new(
+            ClassicResources,
+            texyon_preview_render::MupdfBackend::new().unwrap(),
+        );
+        let pages = pipeline.load(ONE_PAGE).unwrap();
+        assert_eq!(pages.len(), 1);
+        assert!(pages[0].unsupported.is_empty());
+        let drawn = pipeline.rasterize(&[0], 1.0).unwrap();
+        assert_eq!(drawn.len(), 1);
+        let (index, raster) = &drawn[0];
+        assert_eq!(*index, 0);
+        let width = u32::from_le_bytes(raster[..4].try_into().unwrap());
+        let height = u32::from_le_bytes(raster[4..8].try_into().unwrap());
+        let size = pages[0].size_bp.map(|bp| f64::from(bp.ceil()));
+        assert_eq!([f64::from(width), f64::from(height)], size);
+        assert!(raster[8..].chunks_exact(4).any(|pixel| pixel[0] < 128));
+        assert!(pipeline.rasterize(&[1], 1.0).is_err());
     }
 
     #[test]

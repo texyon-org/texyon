@@ -51,7 +51,7 @@ Add `--pgo` for the profile-guided release binary. The WebAssembly build is desc
 
 ## Testing
 
-`cargo test --workspace` runs the unit and integration tests, including the TRIP test. `cargo xtask differential native` checks that incremental typesetting matches a fresh compile after every keystroke. Changes to engine behaviour are checked against TeX Live's XeTeX with the upstream harness (`crates/engine_xetex/tests/upstream/run.py`).
+`cargo test --workspace` runs the unit and integration tests, including the TRIP test. `cargo xtask differential native` checks that incremental typesetting matches a fresh compile after every keystroke. Changes to engine behaviour are checked against TeX Live's XeTeX with the upstream harness (`crates/engine_xetex/tests/upstream/run.py`). Its `--preview-pixels` mode also checks that the preview draws each matching document as TeX Live's xdvipdfmx PDF shows it.
 
 ## Thanks
 

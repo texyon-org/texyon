@@ -1,0 +1,15 @@
+# case	reason the preview draws it differently from xdvipdfmx's PDF
+cov-layout-fontspec_options	the preview draws vertical native glyphs upright, dvipdfmx turns them a quarter and offsets them by the font's vertical origin
+latex2e/required/graphics/testfiles/utf8-filenames-001	the preview does not draw PostScript pictures (PSfile)
+latex2e/required/latex-lab/testfiles-graphic/graphic-001	the preview ignores ExtGState opacity, so half-transparent images draw opaque
+latex2e/required/latex-lab/testfiles-graphic/graphic-002	the preview ignores ExtGState opacity, so half-transparent images draw opaque
+latex2e/required/latex-lab/testfiles-graphic/graphic-003	the preview ignores ExtGState opacity, so half-transparent images draw opaque
+latex2e/required/latex-lab/testfiles-graphic/graphic-004-angle	the preview ignores ExtGState opacity, so half-transparent images draw opaque
+latex2e/required/latex-lab/testfiles-graphic/graphic-005-trim	the preview ignores ExtGState opacity, so half-transparent images draw opaque
+latex2e/required/latex-lab/testfiles-graphic/graphic-006-width	the preview ignores ExtGState opacity, so half-transparent images draw opaque
+latex2e/required/latex-lab/testfiles-graphic/graphic-007-corr	the preview ignores ExtGState opacity, so half-transparent images draw opaque
+latex2e/required/latex-lab/testfiles-graphic/graphic-008-alt	the preview ignores ExtGState opacity, so half-transparent images draw opaque
+latex2e/required/latex-lab/testfiles-graphic/graphic-009-rotatebox	the preview ignores ExtGState opacity, so half-transparent images draw opaque
+latex2e/required/latex-lab/testfiles-graphic/graphic-011-picture	the preview ignores ExtGState opacity, so half-transparent images draw opaque
+latex2e/required/latex-lab/testfiles-graphic/graphic-012-scale	the preview ignores ExtGState opacity, so half-transparent images draw opaque
+latex2e/required/latex-lab/testfiles-graphic/graphic-faults	the preview ignores ExtGState opacity, so half-transparent images draw opaque

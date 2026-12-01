@@ -10,6 +10,7 @@ use std::sync::Arc;
 use texyon_xdv::FileType;
 
 use crate::RenderError;
+use crate::backend::{Matrix, Path, PathCommand};
 use crate::color::Color;
 use crate::fontmap::FontMap;
 use crate::pagesize::PageSizeState;
@@ -48,8 +49,10 @@ pub(super) struct WalkState {
     pub(super) ledger: CoverageLedger,
     color: Color,
     color_stack: Vec<(Color, Color)>,
+    stack_colors: (Color, Color),
     pdf_color_stacks: BTreeMap<i32, Vec<(Color, Color)>>,
     pdf_graphics: PdfGraphics,
+    background: Color,
 }
 
 /// Walker state entering a page, enough to walk on from its begin-page opcode.
@@ -108,8 +111,10 @@ impl<'a, P: ResourceProvider> Walker<'a, P> {
             ledger: CoverageLedger::default(),
             color: Color::BLACK,
             color_stack: Vec::new(),
+            stack_colors: (Color::BLACK, Color::BLACK),
             pdf_color_stacks: BTreeMap::new(),
             pdf_graphics: PdfGraphics::default(),
+            background: Color::WHITE,
         };
         Self::with_state(provider, artifacts, 0, FileType::Xdv, Vec::new(), state)
     }
@@ -213,6 +218,19 @@ impl<'a, P: ResourceProvider> Walker<'a, P> {
             let size = self.state.page_size.current();
             page.width_bp = size[0];
             page.height_bp = size[1];
+            if self.state.background != Color::WHITE {
+                page.operations.insert(
+                    0,
+                    DrawOperation::PathFill {
+                        path: Path {
+                            commands: vec![PathCommand::Rect(0.0, 0.0, size[0], size[1])],
+                        },
+                        even_odd: false,
+                        transform: Matrix::IDENTITY,
+                        color: self.state.background,
+                    },
+                );
+            }
             self.pages.push(page);
             self.state.page_size.finish_page();
         }

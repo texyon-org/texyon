@@ -23,6 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import preview
 import xdv
 
 HERE = Path(__file__).resolve().parent
@@ -52,6 +53,8 @@ MISC_FONT_SUFFIXES = (".tec", ".map", ".fea", ".cmap")
 LOG_WIDTH = 79
 PIXEL_DPI = "100"
 REQUEUE = "requeue"
+# Cases whose XDV the preview pixels compare: TeXyoN typeset them as upstream did.
+PREVIEW_STATUSES = ("match", "match-upstream")
 
 # At a line start only, since a document may quote them in its own text.
 FATAL_RX = re.compile(r"^(?:\(That makes 100 errors; please try again\.\)|! Emergency stop\."
@@ -215,8 +218,13 @@ class TeXLive:
             found.setdefault(name, path)
         misc = [n for n in names if n not in found and n.endswith(MISC_FONT_SUFFIXES)]
         found.update(self._kpsewhich(misc, "-format=misc fonts"))
+        # The preview reads a Type 1 font's encoding from the .enc file its map entry names.
+        encodings = [n for n in names if n not in found and n.endswith(".enc")]
+        found.update(self._kpsewhich(encodings, "-format=enc files"))
         for skip in ("ls-R", "texmf.cnf"):
             found.pop(skip, None)
+        # updmap writes the combined map to texmf-var, which the walk above leaves out.
+        found.update(self._kpsewhich(["pdftex.map"], "-format=map"))
 
         shutil.rmtree(self.bundle, ignore_errors=True)
         self.bundle.mkdir(parents=True)
@@ -708,8 +716,12 @@ class Run:
         return Path(self.case.main).with_suffix("")
 
 
-def compare(tl, case, cache_dir, keep_failures, pixels=False):
-    """Compares both engines on one case. Returns the status and diff lines."""
+def compare(tl, case, cache_dir, keep_failures, pixels=False, preview_pixels=False):
+    """Compares both engines on one case.
+
+    Returns the status, the diff lines and, with `preview_pixels`, the preview's status and notes
+    for a matching case.
+    """
     safe = case.name.replace("/", "-")
     run = Run(case, tl.work / "tl" / safe, tl.work / "texyon" / safe)
     key = hashlib.sha256((case.key() + tl.tl_digest + CACHE_VERSION).encode()).hexdigest()
@@ -770,13 +782,21 @@ def compare(tl, case, cache_dir, keep_failures, pixels=False):
     if requeued.exists():
         shutil.rmtree(run.tl_dir, ignore_errors=True)
         shutil.rmtree(run.texyon_dir, ignore_errors=True)
-        return "requeue", []
+        return "requeue", [], None
     run.rerun_tl = None if tl_future else upstream
+    status = None
     try:
-        return judge(tl, run, pixels)
+        status, diffs = judge(tl, run, pixels)
+        drawn = None
+        if preview_pixels and status in PREVIEW_STATUSES:
+            drawn = preview.compare(
+                str(tl.bin / "xdvipdfmx"), tl.env(), run.texyon_dir / f"{run.stem}.xdv",
+                tl.texyon, tl.bundle, tl.work / "preview" / safe, case.timeout)
+        return status, diffs, drawn
     finally:
         shutil.rmtree(run.tl_dir, ignore_errors=True)
-        if run.texyon_res is None or not keep_failures:
+        if not keep_failures or run.texyon_res is None or status is None \
+                or status.startswith("match"):
             shutil.rmtree(run.texyon_dir, ignore_errors=True)
 
 
@@ -798,13 +818,11 @@ def judge(tl, run, pixels):
     if tl_pages != pages and not fatal:
         diffs += window_diff(tl_pages, pages, "xdv")
     if not diffs:
-        shutil.rmtree(run.texyon_dir, ignore_errors=True)
         if fatal:
             return "match-fatal", []
         return ("match-nopages" if no_pages else "match"), []
     bugs = upstream_bugs_explain(tl_log, log) if tl_pages == pages or fatal else None
     if bugs is not None:
-        shutil.rmtree(run.texyon_dir, ignore_errors=True)
         return "match-upstream", [f"upstream bugs: {', '.join(map(str, bugs))}"] + diffs
     if pixels and tl_pages != pages and not no_pages and pages != NO_XDV:
         if run.rerun_tl:
