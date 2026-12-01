@@ -1068,6 +1068,33 @@ fn background_fills_the_page_beneath_its_content() {
     assert!(white.plans[0].operations.is_empty());
 }
 
+fn rule_colors(plan: &PagePlan) -> Vec<Color> {
+    plan.operations
+        .iter()
+        .filter_map(|operation| match operation {
+            DrawOperation::Rule { color, .. } => Some(*color),
+            _ => None,
+        })
+        .collect()
+}
+
+fn stroke_offsets(plan: &PagePlan) -> Vec<f32> {
+    plan.operations
+        .iter()
+        .filter_map(|operation| match operation {
+            DrawOperation::PathStroke { transform, .. } => Some(transform.e.round()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A `right4` of one inch, 72.27 pt.
+fn one_inch_right() -> Vec<u8> {
+    let mut right = vec![146];
+    right.extend((72i32 * 65_536 + 17_695).to_be_bytes());
+    right
+}
+
 #[test]
 fn pdf_color_specials_push_and_pop_the_color() {
     let mut xdv = XdvBuilder::new(1000);
@@ -1080,15 +1107,10 @@ fn pdf_color_specials_push_and_pop_the_color() {
     let analysis = HotRenderer::new(())
         .analyze(Arc::from(xdv.finish()))
         .unwrap();
-    let colors: Vec<_> = analysis.plans[0]
-        .operations
-        .iter()
-        .filter_map(|operation| match operation {
-            DrawOperation::Rule { color, .. } => Some(*color),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(colors, [Color::rgb(1.0, 0.0, 0.0), Color::BLACK]);
+    assert_eq!(
+        rule_colors(&analysis.plans[0]),
+        [Color::rgb(1.0, 0.0, 0.0), Color::BLACK]
+    );
     assert!(analysis.plans[0].unsupported.is_empty());
 }
 
@@ -1096,10 +1118,7 @@ fn pdf_color_specials_push_and_pop_the_color() {
 fn pdf_code_draws_at_the_origin_and_literal_at_the_pen() {
     let mut xdv = XdvBuilder::new(1000);
     xdv.begin_page();
-    let mut right = vec![146];
-    // One inch, 72.27 pt.
-    right.extend((72i32 * 65_536 + 17_695).to_be_bytes());
-    xdv.raw(&right)
+    xdv.raw(&one_inch_right())
         .special("pdf:code 0 0 m 1 0 l S")
         .special("pdf:literal direct 0 0 m 1 0 l S")
         .special("pdf:literal 0 0 m 1 0 l S")
@@ -1107,15 +1126,7 @@ fn pdf_code_draws_at_the_origin_and_literal_at_the_pen() {
     let analysis = HotRenderer::new(())
         .analyze(Arc::from(xdv.finish()))
         .unwrap();
-    let offsets: Vec<_> = analysis.plans[0]
-        .operations
-        .iter()
-        .filter_map(|operation| match operation {
-            DrawOperation::PathStroke { transform, .. } => Some(transform.e.round()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(offsets, [72.0, 72.0, 144.0]);
+    assert_eq!(stroke_offsets(&analysis.plans[0]), [72.0, 72.0, 144.0]);
     assert!(analysis.plans[0].unsupported.is_empty());
 }
 
@@ -1123,10 +1134,7 @@ fn pdf_code_draws_at_the_origin_and_literal_at_the_pen() {
 fn pdf_content_moves_the_origin_to_the_pen_until_it_ends() {
     let mut xdv = XdvBuilder::new(1000);
     xdv.begin_page();
-    let mut right = vec![146];
-    // One inch, 72.27 pt.
-    right.extend((72i32 * 65_536 + 17_695).to_be_bytes());
-    xdv.raw(&right)
+    xdv.raw(&one_inch_right())
         .special("pdf: bcontent")
         .special("pdf:code 0 0 m 1 0 l S")
         .special("pdf: econtent")
@@ -1135,15 +1143,7 @@ fn pdf_content_moves_the_origin_to_the_pen_until_it_ends() {
     let analysis = HotRenderer::new(())
         .analyze(Arc::from(xdv.finish()))
         .unwrap();
-    let offsets: Vec<_> = analysis.plans[0]
-        .operations
-        .iter()
-        .filter_map(|operation| match operation {
-            DrawOperation::PathStroke { transform, .. } => Some(transform.e.round()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(offsets, [144.0, 72.0]);
+    assert_eq!(stroke_offsets(&analysis.plans[0]), [144.0, 72.0]);
     assert!(analysis.plans[0].unsupported.is_empty());
 }
 
@@ -1155,7 +1155,6 @@ fn the_color_stack_carries_into_the_next_page() {
         .set_rule(10, 10)
         .end_page();
     xdv.begin_page();
-    // Tagging opens each page with marked content, which sets no color.
     xdv.special("pdf:code 1 w")
         .set_rule(10, 10)
         .special("pdf:code 0 0 1 rg")
@@ -1168,18 +1167,10 @@ fn the_color_stack_carries_into_the_next_page() {
     let analysis = HotRenderer::new(())
         .analyze(Arc::from(xdv.finish()))
         .unwrap();
-    let colors: Vec<Vec<_>> = analysis
+    let colors: Vec<_> = analysis
         .plans
         .iter()
-        .map(|plan| {
-            plan.operations
-                .iter()
-                .filter_map(|operation| match operation {
-                    DrawOperation::Rule { color, .. } => Some(*color),
-                    _ => None,
-                })
-                .collect()
-        })
+        .map(|plan| rule_colors(plan))
         .collect();
     let (red, blue) = (Color::rgb(1.0, 0.0, 0.0), Color::rgb(0.0, 0.0, 1.0));
     assert_eq!(

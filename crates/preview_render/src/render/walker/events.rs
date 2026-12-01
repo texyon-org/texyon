@@ -52,8 +52,7 @@ impl<P: ResourceProvider> XdvEvents for Walker<'_, P> {
         });
         self.state.pdf_graphics.reset_page();
         let (fill, line) = self.state.stack_colors;
-        self.state.color = fill;
-        self.state.pdf_graphics.set_colors(fill, line);
+        self.set_colors(fill, line);
         Ok(())
     }
 
@@ -73,8 +72,6 @@ impl<P: ResourceProvider> XdvEvents for Walker<'_, P> {
             return Ok(());
         }
         if let Some((payload, direct)) = pdf_content(contents) {
-            // `pdf:code` is `pdf:literal direct`: it draws where the last transform left
-            // the origin, and only a plain `pdf:literal` moves to the pen first.
             let (x, y) = if direct {
                 self.state.pdf_graphics.origin()
             } else {
@@ -118,7 +115,6 @@ impl<P: ResourceProvider> XdvEvents for Walker<'_, P> {
         {
             return Ok(());
         }
-        // `pdf:link` rather than `pdf`, so a report names the special that was skipped.
         let name = text
             .and_then(|text| text.split([' ', '=', '[', '<', '(']).next())
             .filter(|name| !name.is_empty())
@@ -377,13 +373,13 @@ impl<P: ResourceProvider> XdvEvents for Walker<'_, P> {
     }
 }
 
-/// What follows `word` in `bytes`, when the word stands alone there.
+/// What follows `word` at the start of `bytes`, when it is a whole word.
 fn after_word<'a>(bytes: &'a [u8], word: &[u8]) -> Option<&'a [u8]> {
     let rest = bytes.strip_prefix(word)?;
     (rest.is_empty() || rest[0].is_ascii_whitespace()).then(|| rest.trim_ascii_start())
 }
 
-/// The content of a `pdf:code` or `pdf:literal` special, and whether it is direct.
+/// The content of a `pdf:code` or `pdf:literal` special, and whether it draws at the origin.
 fn pdf_content(contents: &[u8]) -> Option<(&[u8], bool)> {
     if let Some(payload) = after_word(contents, b"pdf:code") {
         return Some((payload, true));

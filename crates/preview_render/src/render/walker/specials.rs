@@ -10,9 +10,12 @@ use crate::units::normalize_zero;
 use super::super::ImageKind;
 use super::Walker;
 
-/// Arguments of the `pdf:` special `keyword`, which dvipdfmx lets spaces precede.
-fn pdf_args<'a>(text: &'a str, keyword: &str) -> Option<&'a str> {
-    keyword_args(text.strip_prefix("pdf:")?.trim_start(), keyword)
+/// Arguments of a `pdf:` special named by any of `keywords`.
+fn pdf_args<'a>(text: &'a str, keywords: &[&str]) -> Option<&'a str> {
+    let text = text.strip_prefix("pdf:")?.trim_start();
+    keywords
+        .iter()
+        .find_map(|keyword| keyword_args(text, keyword))
 }
 
 /// Arguments after `keyword` when `text` is exactly it or it plus a space.
@@ -22,8 +25,7 @@ fn keyword_args<'a>(text: &'a str, keyword: &str) -> Option<&'a str> {
 }
 
 impl<P: ResourceProvider> Walker<'_, P> {
-    /// Set the color-stack colors, which dvipdfmx carries into the next page.
-    fn set_colors(&mut self, fill: Color, line: Color) {
+    pub(super) fn set_colors(&mut self, fill: Color, line: Color) {
         self.state.color = fill;
         self.state.stack_colors = (fill, line);
         self.state.pdf_graphics.set_colors(fill, line);
@@ -46,11 +48,7 @@ impl<P: ResourceProvider> Walker<'_, P> {
         y: i32,
         text: &str,
     ) -> Result<bool, RenderError> {
-        if let Some(args) = ["btrans", "begintransform", "begintrans", "bt"]
-            .into_iter()
-            .find_map(|keyword| pdf_args(text, keyword))
-        {
-            // dvipdfmx saves no state for a transform it cannot read, so etrans then underflows.
+        if let Some(args) = pdf_args(text, &["btrans", "begintransform", "begintrans", "bt"]) {
             let Some(transform) = parse_transform(args) else {
                 self.unsupported("malformed-pdf-transform")?;
                 return Ok(true);
@@ -59,24 +57,20 @@ impl<P: ResourceProvider> Walker<'_, P> {
             self.state.ledger.record_supported("pdf-begin-transform");
             return Ok(true);
         }
-        // pgf wraps each picture in these: save, then move the origin to the pen.
-        if pdf_args(text, "bcontent").is_some() {
+        if pdf_args(text, &["bcontent"]).is_some() {
             self.state
                 .pdf_graphics
                 .begin_transform(Matrix::IDENTITY, x, y);
             self.state.ledger.record_supported("pdf-begin-content");
             return Ok(true);
         }
-        if pdf_args(text, "econtent").is_some() {
+        if pdf_args(text, &["econtent"]).is_some() {
             if self.restore_graphics("pdf-content-stack-underflow")? {
                 self.state.ledger.record_supported("pdf-end-content");
             }
             return Ok(true);
         }
-        if ["etrans", "endtransform", "endtrans", "et"]
-            .into_iter()
-            .any(|keyword| pdf_args(text, keyword).is_some())
-        {
+        if pdf_args(text, &["etrans", "endtransform", "endtrans", "et"]).is_some() {
             if self.restore_graphics("pdf-transform-stack-underflow")? {
                 self.state.ledger.record_supported("pdf-end-transform");
             }
@@ -247,12 +241,7 @@ impl<P: ResourceProvider> Walker<'_, P> {
         let background = keyword_args(text, "background")
             .map(parse_color_spec)
             .or_else(|| keyword_args(text, "x:backgroundcolor").map(parse_pdfm_color))
-            .or_else(|| {
-                ["bgcolor", "bgc", "bbc", "bbg"]
-                    .into_iter()
-                    .find_map(|keyword| pdf_args(text, keyword))
-                    .map(parse_pdfm_color)
-            });
+            .or_else(|| pdf_args(text, &["bgcolor", "bgc", "bbc", "bbg"]).map(parse_pdfm_color));
         if let Some(color) = background {
             match color {
                 Some(color) => {
@@ -263,8 +252,10 @@ impl<P: ResourceProvider> Walker<'_, P> {
             }
             return Ok(true);
         }
-        let keyword = |names: &[&str]| names.iter().find_map(|name| pdf_args(text, name));
-        if let Some(args) = keyword(&["bcolor", "bc", "begincolor", "bgray", "bg", "begingray"]) {
+        if let Some(args) = pdf_args(
+            text,
+            &["bcolor", "bc", "begincolor", "bgray", "bg", "begingray"],
+        ) {
             let (fill, stroke) = parse_pdfm_fill_stroke(args, self.state.pdf_graphics.colors());
             self.state
                 .color_stack
@@ -273,13 +264,18 @@ impl<P: ResourceProvider> Walker<'_, P> {
             self.state.ledger.record_supported("pdf-color");
             return Ok(true);
         }
-        if let Some(args) = keyword(&["scolor", "sc", "setcolor"]) {
+        if let Some(args) = pdf_args(text, &["scolor", "sc", "setcolor"]) {
             let (fill, stroke) = parse_pdfm_fill_stroke(args, self.state.pdf_graphics.colors());
             self.set_colors(fill, stroke);
             self.state.ledger.record_supported("pdf-color");
             return Ok(true);
         }
-        if keyword(&["ecolor", "ec", "endcolor", "egray", "eg", "endgray"]).is_some() {
+        if pdf_args(
+            text,
+            &["ecolor", "ec", "endcolor", "egray", "eg", "endgray"],
+        )
+        .is_some()
+        {
             let Some((fill, stroke)) = self.state.color_stack.pop() else {
                 self.unsupported("color-stack-underflow")?;
                 return Ok(true);
@@ -320,7 +316,6 @@ impl<P: ResourceProvider> Walker<'_, P> {
                     self.unsupported("malformed-color")?;
                     return Ok(true);
                 };
-                // Like dvips, a color without push replaces the whole stack.
                 self.state.color_stack.clear();
                 self.set_colors(color, color);
             }
@@ -412,14 +407,12 @@ fn parse_color_spec(spec: &str) -> Option<Color> {
     }
 }
 
-/// A whole special argument as one color, ignoring anything after it as dvipdfmx does.
+/// The first color in `args`, as dvipdfmx reads a whole special argument.
 fn parse_pdfm_color(args: &str) -> Option<Color> {
     read_pdfm_color(args).map(|(color, _)| color)
 }
 
-/// One color from the front of `args` as dvipdfmx's `spc_read_color_pdf` reads it, and
-/// the rest: an optional device color space name, then one, three or four numbers,
-/// bracketed or not, or a dvips color name.
+/// One color from the front of `args` as dvipdfmx's `spc_read_color_pdf` reads it, and the rest.
 fn read_pdfm_color(args: &str) -> Option<(Color, &str)> {
     let mut rest = args.trim_start();
     let mut expected = None;
@@ -434,25 +427,8 @@ fn read_pdfm_color(args: &str) -> Option<(Color, &str)> {
         rest = named[end..].trim_start();
     }
     let (inner, after) = match rest.strip_prefix('[') {
-        Some(open) => {
-            let close = open.find(']')?;
-            (&open[..close], &open[close + 1..])
-        }
-        None => {
-            // Unbracketed, the color is as many numbers as lead the argument, up to four.
-            let numbers = rest
-                .split_whitespace()
-                .take(4)
-                .take_while(|token| token.parse::<f32>().is_ok())
-                .count();
-            let end = rest
-                .split_whitespace()
-                .nth(numbers.max(1))
-                .map_or(rest.len(), |next| {
-                    next.as_ptr() as usize - rest.as_ptr() as usize
-                });
-            (&rest[..end], &rest[end..])
-        }
+        Some(open) => open.split_once(']')?,
+        None => split_unbracketed_color(rest),
     };
     let values: Vec<f32> = inner
         .split_whitespace()
@@ -472,25 +448,42 @@ fn read_pdfm_color(args: &str) -> Option<(Color, &str)> {
     Some((color, after))
 }
 
-/// The fill and stroke colors of `pdf:bcolor` or `pdf:scolor`. Like dvipdfmx, a color
-/// that does not read keeps the current one.
+/// Up to four leading numbers, or else one word as a color name, and the rest.
+fn split_unbracketed_color(text: &str) -> (&str, &str) {
+    let mut rest = text;
+    for count in 0..4 {
+        let word_start = rest.trim_start();
+        let end = word_start
+            .find(char::is_whitespace)
+            .unwrap_or(word_start.len());
+        let word = &word_start[..end];
+        let number = word.parse::<f32>().is_ok();
+        if word.is_empty() || (count > 0 && !number) {
+            break;
+        }
+        rest = &word_start[end..];
+        if !number {
+            break;
+        }
+    }
+    text.split_at(text.len() - rest.len())
+}
+
+/// The fill and stroke colors of `pdf:bcolor` or `pdf:scolor`, keeping a current one that does not read.
 fn parse_pdfm_fill_stroke(args: &str, current: (Color, Color)) -> (Color, Color) {
     let (mut fill, mut stroke) = current;
     let args = args.trim_start();
     if args.starts_with(['f', 's']) {
         let mut rest = args;
         loop {
-            let target = if let Some(after) = rest.strip_prefix("fill") {
-                rest = after;
-                &mut fill
+            let (target, after) = if let Some(after) = rest.strip_prefix("fill") {
+                (&mut fill, after)
             } else if let Some(after) = rest.strip_prefix("stroke") {
-                rest = after;
-                &mut stroke
+                (&mut stroke, after)
             } else {
-                // dvipdfmx loops forever here, so stopping is all that can match it.
                 break;
             };
-            let Some((color, after)) = read_pdfm_color(rest) else {
+            let Some((color, after)) = read_pdfm_color(after) else {
                 break;
             };
             *target = color;
@@ -501,12 +494,11 @@ fn parse_pdfm_fill_stroke(args: &str, current: (Color, Color)) -> (Color, Color)
     let Some((color, rest)) = read_pdfm_color(args) else {
         return current;
     };
-    fill = color;
-    stroke = match rest.trim() {
+    let stroke = match rest.trim() {
         "" => color,
         more => read_pdfm_color(more).map_or(stroke, |(color, _)| color),
     };
-    (fill, stroke)
+    (color, stroke)
 }
 
 /// Byte range inside the first parenthesis group, running to the end when unclosed.
@@ -558,6 +550,7 @@ fn parse_pdf_colors(args: &str, current: (Color, Color)) -> Option<(Color, Color
 
 /// Six matrix entries, or `None` unless every one parses.
 fn parse_matrix(tokens: &[&str]) -> Option<Matrix> {
+    let tokens: &[&str; 6] = tokens.try_into().ok()?;
     let mut values = [0.0; 6];
     for (value, token) in values.iter_mut().zip(tokens) {
         *value = normalize_zero(token.parse().ok()?);
@@ -566,7 +559,6 @@ fn parse_matrix(tokens: &[&str]) -> Option<Matrix> {
     Some(Matrix { a, b, c, d, e, f })
 }
 
-/// A TeX unit dvipdfmx accepts after a length, with or without `true`.
 fn is_unit(word: &str) -> bool {
     let unit = word.strip_prefix("true").unwrap_or(word);
     matches!(
@@ -575,45 +567,43 @@ fn is_unit(word: &str) -> bool {
     )
 }
 
-/// A dvipdfmx transformation: `matrix`, or `scale`, `xscale`, `yscale` and `rotate`
-/// in degrees, as `spc_read_dimtrns_pdfm` reads them. Dimension keys are skipped.
+/// A transformation as dvipdfmx's `spc_read_dimtrns_pdfm` reads it, ignoring dimensions.
 fn parse_transform(args: &str) -> Option<Matrix> {
-    let tokens: Vec<_> = args.split_whitespace().collect();
-    let number = |token: Option<&&str>| token?.parse::<f32>().ok();
+    let mut tokens = args.split_whitespace().peekable();
+    fn number<'a>(mut tokens: impl Iterator<Item = &'a str>) -> Option<f32> {
+        tokens.next()?.parse().ok()
+    }
     let (mut scale, mut xscale, mut yscale, mut rotate, mut matrix) = (None, None, None, 0.0, None);
-    let mut index = 0;
-    while let Some(&key) = tokens.get(index) {
-        index += 1;
+    while let Some(key) = tokens.next() {
         match key {
-            "scale" => scale = Some(number(tokens.get(index))?),
-            "xscale" => xscale = Some(number(tokens.get(index))?),
-            "yscale" => yscale = Some(number(tokens.get(index))?),
-            "rotate" => rotate = number(tokens.get(index))?,
+            "scale" => scale = Some(number(&mut tokens)?),
+            "xscale" => xscale = Some(number(&mut tokens)?),
+            "yscale" => yscale = Some(number(&mut tokens)?),
+            "rotate" => rotate = number(&mut tokens)?,
             "matrix" => {
-                matrix = Some(parse_matrix(tokens.get(index..index + 6)?)?);
-                index += 5;
+                let values: Vec<_> = tokens.by_ref().take(6).collect();
+                matrix = Some(parse_matrix(&values)?);
             }
             "width" | "height" | "depth" => {
-                let value = tokens.get(index)?;
-                // A unit may follow the number as its own word.
-                if value.parse::<f32>().is_ok()
-                    && tokens.get(index + 1).is_some_and(|unit| is_unit(unit))
-                {
-                    index += 1;
+                if tokens.next()?.parse::<f32>().is_ok() {
+                    tokens.next_if(|unit| is_unit(unit));
                 }
             }
-            "clip" => {}
-            "bbox" => index += 3,
-            "hide" => continue,
+            "clip" => {
+                tokens.next();
+            }
+            "bbox" => {
+                tokens.nth(3);
+            }
+            "hide" => {}
             _ => return None,
         }
-        index += 1;
     }
     if scale.is_some() && (xscale.is_some() || yscale.is_some()) {
         return None;
     }
-    if let Some(matrix) = matrix {
-        return Some(matrix);
+    if matrix.is_some() {
+        return matrix;
     }
     let xscale = xscale.or(scale).unwrap_or(1.0);
     let yscale = yscale.or(scale).unwrap_or(1.0);
@@ -757,5 +747,6 @@ mod tests {
         assert_eq!(read(" scale 2 xscale 3"), None);
         assert_eq!(read(" rotate"), None);
         assert_eq!(read(" spin 90"), None);
+        assert_eq!(read(" matrix 1 0 0 1"), None);
     }
 }

@@ -98,7 +98,7 @@ impl PdfGraphics {
         .concat(self.ctm)
     }
 
-    /// The pen position the last transform was set at, where `pdf:code` draws.
+    /// The pen position of the last transform.
     pub(crate) fn origin(&self) -> (i32, i32) {
         (self.gh, self.gv)
     }
