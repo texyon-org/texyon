@@ -17,8 +17,8 @@ use texyon_preview_protocol::{
     frame,
     pack::{MANIFEST, PackManifest},
     session::{
-        CompileReport, HostRequest, InlineBytes, Request, Response, SESSION_PROTOCOL_VERSION,
-        SessionRequest,
+        CompileReport, Diagnostic, HostRequest, InlineBytes, PageOverlay, Request, Response,
+        SESSION_PROTOCOL_VERSION, SessionRequest,
     },
 };
 
@@ -122,6 +122,45 @@ pub struct Session {
     child: Child,
     input: BufWriter<ChildStdin>,
     output: BufReader<ChildStdout>,
+    held: Held,
+}
+
+/// What the session has sent so far, with each report's patches applied.
+#[derive(Default)]
+pub struct Held {
+    /// Width and height of every page.
+    pub page_sizes: Vec<[f32; 2]>,
+    /// Links and destinations of every page.
+    pub page_overlays: Vec<PageOverlay>,
+    log: Vec<String>,
+    /// Errors and warnings by source line.
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl Held {
+    /// The TeX transcript.
+    pub fn log(&self) -> String {
+        self.log.join("\n")
+    }
+
+    fn absorb<B>(&mut self, report: &mut CompileReport<B>) -> Result<()> {
+        if report.published {
+            self.page_sizes.resize(report.page_count, [0.0; 2]);
+            self.page_overlays
+                .resize_with(report.page_count, PageOverlay::default);
+            for info in report.page_info.drain(..) {
+                let size = self
+                    .page_sizes
+                    .get_mut(info.index)
+                    .with_context(|| format!("page {} is past the page count", info.index))?;
+                *size = info.size;
+                self.page_overlays[info.index] = info.overlay;
+            }
+        }
+        report.log.clone().apply(&mut self.log)?;
+        report.diagnostics.clone().apply(&mut self.diagnostics)?;
+        Ok(())
+    }
 }
 
 impl Session {
@@ -145,12 +184,22 @@ impl Session {
             child,
             input,
             output,
+            held: Held::default(),
         })
     }
 
     /// Send a request to the open session and wait for its response.
     pub fn send(&mut self, request: SessionRequest) -> Result<Response<InlineBytes>> {
-        self.exchange(&Request::Session(request))
+        let mut response = self.exchange(&Request::Session(request))?;
+        if let Response::Compiled(report) | Response::Passed { report, .. } = &mut response {
+            self.held.absorb(report)?;
+        }
+        Ok(response)
+    }
+
+    /// The pages, transcript and diagnostics as of the last report.
+    pub fn held(&self) -> &Held {
+        &self.held
     }
 
     /// Open the session on `project`, drawing pixels instead of SVG when `raster`.

@@ -4,8 +4,11 @@ const fs = require("fs");
 const path = require("path");
 const vscode = require("vscode");
 
+const { diagnosticsByFile } = require("./diagnostics");
 const { NativeEngine } = require("./engine");
+const { HeldReport } = require("./held");
 const { CompileLoop } = require("./loop");
+const { Pacer } = require("./pacer");
 const { PreviewPanel } = require("./panel");
 const { childLogicalPath, sourceFilePath } = require("./path-authority");
 const { SourceTracker } = require("./sources");
@@ -32,6 +35,10 @@ class PreviewSession {
     this.disposables = [];
     this.view = { viewport: [0, 0], scale: 2 };
     this.sources = new SourceTracker();
+    this.diagnosticsPacer = new Pacer(() => {
+      const diagnostics = this.held.takeDiagnostics();
+      if (diagnostics) this.showDiagnostics(diagnostics);
+    });
 
     this.panel = new PreviewPanel(context, `Preview: ${this.primary}`, (message) => this.onViewerMessage(message));
     this.panel.onDispose = () => this.dispose();
@@ -47,6 +54,7 @@ class PreviewSession {
         const logical = this.logicalPath(event.document);
         if (logical === null || event.contentChanges.length === 0) return;
         this.sources.change(logical, event.contentChanges);
+        this.diagnosticsPacer.edited();
         this.loop.schedule();
       })
     );
@@ -63,10 +71,12 @@ class PreviewSession {
     this.engine = new NativeEngine(executable, {
       cwd: this.root,
       pack,
+      checkpointMib: configuration.get("checkpointMemory", 64),
       onStderr: (text) => this.output.append(text),
       onExit: (code, signal) => this.onExit(code, signal)
     });
     this.sources.reset();
+    this.held = new HeldReport();
     this.loop = new CompileLoop(this.engine, this.sources, () => this.view, {
       compiled: (report) => this.compiled(report),
       failed: (message) => this.failed(message),
@@ -94,7 +104,10 @@ class PreviewSession {
   track(document) {
     const logical = this.logicalPath(document);
     if (logical === null) return false;
-    this.sources.track(logical, () => document.getText());
+    this.sources.track(logical, {
+      text: () => document.getText(),
+      slice: (from, to) => document.getText(new vscode.Range(document.positionAt(from), document.positionAt(to)))
+    });
     return true;
   }
 
@@ -110,11 +123,23 @@ class PreviewSession {
   }
 
   compiled(report) {
-    this.panel.post({ type: "compiled", report: withOwnedPixels(report), scale: this.view.scale });
-    if (report.published || report.aborted) this.showDiagnostics(report.diagnostics);
+    this.held.absorb(report);
+    if (report.published) {
+      this.panel.post({
+        type: "compiled",
+        report: {
+          pageCount: report.pageCount,
+          pageInfo: this.held.takePages(report),
+          changed: report.changed,
+          rasters: report.rasters.map(ownPixels)
+        },
+        scale: this.view.scale
+      });
+    }
+    if ((report.published || report.aborted) && !this.held.diagnosticsShown) this.diagnosticsPacer.request();
     if (report.aborted) this.output.appendLine(`[preview] run abandoned: ${report.aborted}`);
     for (const message of report.messages) this.output.appendLine(`[preview] ${message}`);
-    const errors = report.diagnostics.filter((diagnostic) => diagnostic.severity === "error").length;
+    const errors = this.held.diagnostics.filter((diagnostic) => diagnostic.severity === "error").length;
     this.setStatus(errors > 0
       ? `$(error) TeXyoN: ${errors} error${errors === 1 ? "" : "s"}`
       : `$(check) TeXyoN: ${report.pageCount} page${report.pageCount === 1 ? "" : "s"}`);
@@ -131,32 +156,10 @@ class PreviewSession {
   }
 
   showDiagnostics(diagnostics) {
-    const byFile = new Map();
-    for (const found of diagnostics) {
-      if (found.severity === "info" || found.path === null) continue;
-      let file;
-      try {
-        file = sourceFilePath(this.document.fileName, found.path.replace(/^\.\//, ""));
-      } catch {
-        continue;
-      }
-      // Classes and packages come from the bundle, not from the project.
-      if (!fs.existsSync(file)) continue;
-      const line = Math.max(0, (found.line || 1) - 1);
-      // TeX wraps its help at a fixed width, so it reads as one paragraph.
-      const help = (found.help || []).join(" ").trim();
-      const entry = new vscode.Diagnostic(
-        new vscode.Range(line, 0, line, Number.MAX_SAFE_INTEGER),
-        help ? `${found.message}\n\n${help}` : found.message,
-        found.severity === "error" ? vscode.DiagnosticSeverity.Error : vscode.DiagnosticSeverity.Warning
-      );
-      entry.source = "TeXyoN";
-      if (found.source) entry.code = found.source;
-      if (!byFile.has(file)) byFile.set(file, []);
-      byFile.get(file).push(entry);
-    }
     this.diagnostics.clear();
-    for (const [file, entries] of byFile) this.diagnostics.set(vscode.Uri.file(file), entries);
+    for (const [file, found] of diagnosticsByFile(diagnostics, this.document.fileName)) {
+      this.diagnostics.set(vscode.Uri.file(file), found.map(toVscodeDiagnostic));
+    }
   }
 
   onViewerMessage(message) {
@@ -171,6 +174,8 @@ class PreviewSession {
       void this.backwardSearch(message);
     } else if (message.type === "open_uri") {
       openLink(message.uri);
+    } else if (message.type === "ready") {
+      this.held?.viewerReset();
     }
   }
 
@@ -277,6 +282,7 @@ class PreviewSession {
     this.loop.stop();
     void this.engine.close();
     for (const disposable of this.disposables.splice(0)) disposable.dispose();
+    this.diagnosticsPacer.stop();
     this.diagnostics.clear();
     void vscode.commands.executeCommand("setContext", "texyon.previewOpen", false);
     if (!retainPanel) this.panel.dispose();
@@ -291,12 +297,22 @@ function wallClock() {
 }
 
 /** Copy pixels out of the frame they were decoded from, so the webview gets only them. */
-function ownPixels(page) {
-  return { index: page.index, region: page.region || null, data: new Uint8Array(page.data) };
+function toVscodeDiagnostic(found) {
+  const line = Math.max(0, (found.line || 1) - 1);
+  // TeX wraps its help at a fixed width, so it reads as one paragraph.
+  const help = (found.help || []).join(" ").trim();
+  const entry = new vscode.Diagnostic(
+    new vscode.Range(line, 0, line, Number.MAX_SAFE_INTEGER),
+    help ? `${found.message}\n\n${help}` : found.message,
+    found.severity === "error" ? vscode.DiagnosticSeverity.Error : vscode.DiagnosticSeverity.Warning
+  );
+  entry.source = "TeXyoN";
+  if (found.source) entry.code = found.source;
+  return entry;
 }
 
-function withOwnedPixels(report) {
-  return { ...report, rasters: report.rasters.map(ownPixels) };
+function ownPixels(page) {
+  return { index: page.index, region: page.region || null, data: new Uint8Array(page.data) };
 }
 
 function openLink(uri) {

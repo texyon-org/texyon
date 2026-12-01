@@ -11,6 +11,7 @@ mod raster_patch;
 mod session;
 mod sink;
 mod source;
+mod transcript;
 
 #[cfg(feature = "native")]
 mod native;
@@ -25,7 +26,7 @@ mod test_support;
 pub use assembler::{
     AssembledDocument, DocumentAssembler, DocumentFragment, XdvAssemblyError, XdvFileType,
 };
-pub use diagnostics::{Diagnostic, Severity, from_engine as diagnostics_from_engine};
+pub use diagnostics::{Diagnostic, Severity};
 pub use dispatch::{Payload, handle};
 pub use engine_driver::{
     EngineSupport, ResidentEngineError, ResidentEngineOutput, ResidentEngineSupport, ResidentXeTeX,
@@ -40,7 +41,7 @@ pub use publication::{
     PublicationError,
 };
 pub use session::{
-    CompileOutput, PageOverlay, PreviewSession, RasterPage, RenderedPage, SessionConfig,
+    CompileOutput, PageInfo, PageOverlay, PreviewSession, RasterPage, RenderedPage, SessionConfig,
     SessionHost,
 };
 pub use sink::CollectingSink;

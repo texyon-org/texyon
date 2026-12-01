@@ -7,6 +7,7 @@ const path = require("node:path");
 const test = require("node:test");
 
 const { NativeEngine } = require("../engine");
+const { HeldReport } = require("../held");
 
 test("the real server opens, draws pixels, finds sources, exports and shuts down", {
   skip: !process.env.TEXYON_PREVIEW_BIN,
@@ -40,13 +41,15 @@ test("the real server opens, draws pixels, finds sources, exports and shuts down
     scale: 1
   });
   assert.equal(report.status, "compiled", report.message);
+  const held = new HeldReport();
+  held.absorb(report);
   assert.equal(report.published, true);
   assert.equal(report.pageCount, 1);
   assert.equal(report.rasters.length, 1);
   const pixels = report.rasters[0].data;
   const header = new DataView(pixels.buffer, pixels.byteOffset, 8);
   assert.equal(pixels.byteLength, 8 + header.getUint32(0, true) * header.getUint32(4, true) * 4);
-  const error = report.diagnostics.find((found) => found.severity === "error");
+  const error = held.diagnostics.find((found) => found.severity === "error");
   assert.ok(error, "the undefined control sequence is reported");
   assert.equal(error.line, 3);
 
@@ -59,6 +62,7 @@ test("the real server opens, draws pixels, finds sources, exports and shuts down
     scale: 1
   });
   assert.equal(edited.status, "compiled", edited.message);
+  held.absorb(edited);
 
   const located = await engine.request({ op: "forwardSearch", path: "main.tex", line: 2 });
   assert.equal(located.status, "located");
@@ -68,7 +72,8 @@ test("the real server opens, draws pixels, finds sources, exports and shuts down
   const passed = await engine.request({ op: "fullPass" });
   assert.equal(passed.status, "passed", passed.message);
   assert.equal(passed.tailPending, false);
-  assert.match(passed.log, /chapter/);
+  held.absorb(passed);
+  assert.match(held.log, /chapter/);
 
   const exported = await engine.request({ op: "export", now: 1_700_000_000 });
   assert.equal(exported.status, "exported", exported.message);

@@ -4,8 +4,8 @@ use std::time::{Duration, SystemTime};
 
 use texyon_engine_xetex::introspect::{self, DefinedCommand};
 use texyon_preview_protocol::session::{
-    Command, CommandKind, CompileReport, Destination, Link, PageOverlay, RasterPage, RenderedPage,
-    Response, SessionRequest,
+    Command, CommandKind, CompileReport, Destination, Link, PageInfo, PageOverlay, RasterPage,
+    RenderedPage, Response, SessionRequest,
 };
 use texyon_preview_render::{Backend, LinkAction, ResourceProvider};
 
@@ -109,6 +109,7 @@ fn raster<B: Payload>(page: session::RasterPage) -> RasterPage<B> {
 fn report<H: SessionHost, B: Payload>(host: &H, output: CompileOutput) -> CompileReport<B> {
     let (support_files, support_bytes) = host.support_stats();
     let metrics = output.metrics;
+    let page_info = output.page_info.into_iter().map(page_info).collect();
 
     CompileReport {
         published: output.published,
@@ -123,10 +124,9 @@ fn report<H: SessionHost, B: Payload>(host: &H, output: CompileOutput) -> Compil
         rasters: output.rasters.into_iter().map(raster).collect(),
         changed: output.changed,
         removed: output.removed,
-        page_sizes: output.page_sizes,
-        page_overlays: output.page_overlays.into_iter().map(overlay).collect(),
+        page_info,
         page_count: output.page_count,
-        log: String::from_utf8_lossy(&output.log).into_owned(),
+        log: output.log,
         outcome: output.outcome,
         aborted: output.aborted,
         tail_pending: output.tail_pending,
@@ -146,6 +146,14 @@ fn report<H: SessionHost, B: Payload>(host: &H, output: CompileOutput) -> Compil
         unsupported_pages: metrics.unsupported_pages,
         support_files,
         support_bytes,
+    }
+}
+
+fn page_info(page: session::PageInfo) -> PageInfo {
+    PageInfo {
+        index: page.index,
+        size: page.size_bp,
+        overlay: overlay(page.overlay),
     }
 }
 

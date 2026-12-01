@@ -26,8 +26,8 @@ impl Default for ProtocolLimits {
     fn default() -> Self {
         const MIB: usize = 1024 * 1024;
         Self {
-            max_source_file_bytes: 16 * MIB,
-            max_source_snapshot_bytes: 64 * MIB,
+            max_source_file_bytes: 256 * MIB,
+            max_source_snapshot_bytes: 256 * MIB,
         }
     }
 }

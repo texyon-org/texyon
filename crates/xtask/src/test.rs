@@ -70,7 +70,7 @@ fn edits_and_export(session: &mut Session, project: &mut Project) -> Result<()> 
         cold.page_count > 0,
         "no pages, outcome {:?}:\n{}",
         cold.outcome,
-        cold.log
+        session.held().log()
     );
     ensure!(
         cold.pages.len() == cold.changed.len(),
@@ -160,8 +160,9 @@ fn synctex(session: &mut Session) -> Result<()> {
 
 fn diagnostics(session: &mut Session, project: &mut Project) -> Result<()> {
     project.set(CHILD, "Fine.\n\n\\undefinedcommandhere\n");
-    let report = compile(session, project)?;
-    let error = report
+    compile(session, project)?;
+    let error = session
+        .held()
         .diagnostics
         .iter()
         .find(|diagnostic| diagnostic.severity == Severity::Error)
@@ -189,8 +190,9 @@ fn links(session: &mut Session, project: &mut Project) -> Result<()> {
 \end{document}
 ",
     );
-    let report = compile(session, project)?;
-    let overlay = report
+    compile(session, project)?;
+    let overlay = session
+        .held()
         .page_overlays
         .first()
         .context("no overlay for page 1")?;
@@ -279,7 +281,7 @@ fn raster(session: &mut Session, project: &mut Project) -> Result<()> {
         report.pages.is_empty() && report.rasters.is_empty(),
         "a raster session drew pages nobody asked for"
     );
-    let [width_bp, height_bp] = *report.page_sizes.first().context("no page size")?;
+    let [width_bp, height_bp] = *session.held().page_sizes.first().context("no page size")?;
 
     for scale in [2.0_f32, 1.0] {
         let pages = match session.send(SessionRequest::Raster {
@@ -355,11 +357,11 @@ fn pictures(session: &mut Session, project: &mut Project) -> Result<()> {
                 "\\documentclass{{article}}\n\\begin{{document}}\n\\setbox0\\hbox{{\\XeTeXpdffile \"pic.pdf\" }}\\typeout{{[{label} \\the\\wd0]}}\nText.\n\\end{{document}}\n"
             ),
         );
-        let report = compile(session, project)?;
+        compile(session, project)?;
+        let log = session.held().log();
         ensure!(
-            report.log.contains(expected),
-            "a {width} bp picture did not report {expected}:\n{}",
-            report.log
+            log.contains(expected),
+            "a {width} bp picture did not report {expected}:\n{log}"
         );
     }
     Ok(())

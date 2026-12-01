@@ -4,7 +4,7 @@ const cp = require("child_process");
 const { decode, encode } = require("@msgpack/msgpack");
 
 /** The session protocol this client speaks, checked by the server at startup. */
-const PROTOCOL_VERSION = 2;
+const PROTOCOL_VERSION = 3;
 
 /** Refused before buffering, so a corrupt length cannot exhaust memory. */
 const MAX_FRAME_BYTES = 256 * 1024 * 1024;
@@ -71,11 +71,12 @@ class FrameReader {
  * `cancel`, which stops the running operation and gets no reply.
  */
 class NativeEngine {
-  constructor(executable, { cwd, pack, onExit, onStderr }) {
+  constructor(executable, { cwd, pack, checkpointMib, onExit, onStderr }) {
     this.waiting = [];
     this.closed = false;
     const args = ["preview", "--protocol", String(PROTOCOL_VERSION)];
     if (pack) args.push("--pack", pack);
+    if (checkpointMib) args.push("--ladder-mib", String(checkpointMib));
     this.process = cp.spawn(executable, args, {
       cwd,
       stdio: ["pipe", "pipe", "pipe"]

@@ -50,7 +50,11 @@ pub fn run(host: &Host, mut project: Project, profile: Option<&Path>) -> Result<
     let report = session.compile(project.compile(Some((0, 1)), Some(SCALE)))?;
     timings.cold = started.elapsed();
     if report.page_count == 0 {
-        bail!("{} produced no pages:\n{}", project.primary, report.log);
+        bail!(
+            "{} produced no pages:\n{}",
+            project.primary,
+            session.held().log()
+        );
     }
     timings.tail = timed(|| session.finish_tail().map(drop))?;
 

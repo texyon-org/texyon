@@ -37,7 +37,7 @@ function setup() {
   const engine = new FakeEngine();
   const sources = new SourceTracker();
   let text = "a";
-  sources.track("main.tex", () => text);
+  sources.track("main.tex", { text: () => text, slice: (from, to) => text.slice(from, to) });
   const reports = [];
   const loop = new CompileLoop(engine, sources, () => ({ viewport: [0, 0], scale: 2 }), {
     compiled: (report) => reports.push(report),
@@ -65,7 +65,8 @@ test("edits during a compile never cancel it and merge into one follow-up", asyn
   await tick();
   assert.equal(engine.sent.length, 2);
   assert.equal(engine.sent[1].op, "compile");
-  assert.deepEqual(engine.sent[1].texts, { "main.tex": "c" });
+  assert.deepEqual(engine.sent[1].edits, { "main.tex": { base: 1, from: 0, to: 1, insert: "c" } });
+  assert.deepEqual(engine.sent[1].texts, {});
   loop.stop();
 });
 

@@ -179,16 +179,7 @@ impl<P: ResourceProvider, B: Backend> PreviewPipeline<P, B> {
         } else {
             sync_index
         };
-        let mut visuals = analysis.pages().to_vec();
-        let believed = self.publisher.belief().pages();
-        if preserve_tail_belief && believed.len() > visuals.len() {
-            visuals.extend(
-                believed[visuals.len()..]
-                    .iter()
-                    .map(|page| page.visual.clone()),
-            );
-        }
-        let selected = self.publisher.belief().changed_pages(&visuals);
+        let selected = self.publisher.belief().changed_pages(analysis.pages());
         let render_started = Instant::now();
         let rendered = if self.payloads {
             self.renderer
@@ -209,7 +200,13 @@ impl<P: ResourceProvider, B: Backend> PreviewPipeline<P, B> {
         sink.set_operation_metrics(metrics);
         let frame_id = self
             .publisher
-            .publish(sink, header, &visuals, rendered)
+            .publish(
+                sink,
+                header,
+                analysis.pages(),
+                preserve_tail_belief,
+                rendered,
+            )
             .map_err(PreviewPipelineError::Publication)?;
 
         self.last_document = Some(document);
@@ -318,9 +315,8 @@ mod tests {
 
         assert_eq!(first, FrameId::new(1));
         assert_eq!(second, FrameId::new(2));
-        assert_eq!(sink.frames[0].changed, vec![0]);
+        assert_eq!(sink.frames[0].changed_indices(), vec![0]);
         assert!(sink.frames[1].changed.is_empty());
-        assert!(sink.frames[1].pages_svg.is_empty());
         assert_eq!(pipeline.last_document().unwrap().bytes().as_ref(), ONE_PAGE);
     }
 
@@ -344,9 +340,8 @@ mod tests {
             .unwrap();
 
         assert_eq!(sink.frames.len(), 1);
-        assert_eq!(sink.frames[0].changed, vec![0]);
-        assert_eq!(sink.frames[0].pages_svg.len(), 1);
-        assert!(sink.frames[0].pages_svg[0].svg.contains("<path"));
+        assert_eq!(sink.frames[0].changed_indices(), vec![0]);
+        assert!(sink.frames[0].changed[0].svg.contains("<path"));
         assert_eq!(sink.metrics.len(), 1);
         assert_eq!(sink.metrics[0].engine_ms, 0.0);
         assert!(sink.metrics[0].analysis_ms > 0.0);

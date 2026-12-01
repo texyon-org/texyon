@@ -25,7 +25,7 @@ use texyon_errors::{
 use texyon_io_base::MemoryIo;
 use texyon_preview_protocol::{
     OperationMetrics, ProtocolLimits, RequestSeq, SourceFile, SourceLocation,
-    session::{Outcome, PixelRect, SourceEdit},
+    session::{ListPatch, Outcome, PixelRect, SourceEdit},
 };
 use texyon_preview_render::{Backend, Destination, Link, PageVisual, ResourceProvider};
 
@@ -33,8 +33,9 @@ use crate::{
     AcceptedSourceSnapshot, CollectingSink, DocumentRoot, EngineSupport, ForwardSearch,
     PreviewWorkerProcessor, PublishedFrame, ResidentPreviewError, ResidentPreviewProcessor,
     ResidentXeTeX, SourceSet, WorkerRun,
-    diagnostics::{self, Diagnostic},
+    diagnostics::Diagnostic,
     raster_patch::{DrawnPages, changed_rect, crop},
+    transcript::SentTranscript,
 };
 
 /// Pages either side of the visible ones that the host keeps drawn.
@@ -91,11 +92,23 @@ pub struct SessionConfig {
 }
 
 /// What a viewer draws over one page.
+#[derive(PartialEq)]
 pub struct PageOverlay {
     /// Clickable regions.
     pub links: Vec<Link>,
     /// Named link targets.
     pub destinations: Vec<Destination>,
+}
+
+/// One changed page's size and overlay.
+#[derive(PartialEq)]
+pub struct PageInfo {
+    /// Zero-based page index.
+    pub index: usize,
+    /// Width and height in bp.
+    pub size_bp: [f32; 2],
+    /// Links and destinations.
+    pub overlay: PageOverlay,
 }
 
 /// One page as SVG.
@@ -138,14 +151,12 @@ pub struct CompileOutput {
     pub changed: Vec<usize>,
     /// Removed page indices.
     pub removed: Vec<usize>,
-    /// Every page, like `page_overlays`.
-    pub page_sizes: Vec<[f32; 2]>,
-    /// Links and destinations of every page.
-    pub page_overlays: Vec<PageOverlay>,
+    /// Size and overlay of every page in `changed`.
+    pub page_info: Vec<PageInfo>,
     /// Pages after this patch.
     pub page_count: usize,
-    /// The TeX transcript.
-    pub log: Vec<u8>,
+    /// The TeX transcript by line, as a patch on the last report's.
+    pub log: ListPatch<String>,
     /// How TeX graded the run.
     pub outcome: Outcome,
     /// Why the run was abandoned, keeping the last frame.
@@ -154,8 +165,8 @@ pub struct CompileOutput {
     pub tail_pending: bool,
     /// Status lines from the host and the renderer.
     pub messages: Vec<String>,
-    /// Errors and warnings by source line, from the transcript.
-    pub diagnostics: Vec<Diagnostic>,
+    /// Errors and warnings by source line, as a patch on the last report's.
+    pub diagnostics: ListPatch<Diagnostic>,
     /// Engine and renderer counters, including any pages drawn to pixels.
     pub metrics: OperationMetrics,
 }
@@ -183,6 +194,8 @@ pub struct PreviewSession<P, B, H> {
     drawn: Option<DrawnPages>,
     /// Where the last compile asked for pixels, kept for its tail.
     view: Option<RasterView>,
+    /// What protocol replies last sent, which the next report is a patch against.
+    transcript: SentTranscript,
 }
 
 impl<P: ResourceProvider + 'static, B: Backend + 'static, H: SessionHost> PreviewSession<P, B, H> {
@@ -236,12 +249,18 @@ impl<P: ResourceProvider + 'static, B: Backend + 'static, H: SessionHost> Previe
             raster,
             drawn: patches.then(DrawnPages::default),
             view: None,
+            transcript: SentTranscript::default(),
         }
     }
 
     /// The embedder's side of the session.
     pub fn host(&self) -> &H {
         &self.host
+    }
+
+    /// The TeX transcript as of the last report.
+    pub fn log(&self) -> &[u8] {
+        self.transcript.bytes()
     }
 
     /// A handle that stops the running operation from another thread.
@@ -590,13 +609,6 @@ impl<P: ResourceProvider + 'static, B: Backend + 'static, H: SessionHost> Previe
     /// Turn one pipeline run into the report the host receives.
     fn collect(&mut self, run: PipelineRun) -> Result<CompileOutput> {
         let mut messages = self.host.take_messages();
-        let log = self
-            .processor
-            .engine()
-            .written_file(&self.log_name)
-            .unwrap_or_default();
-        let diagnostics = diagnostics::from_engine(self.processor.engine().diagnostics());
-
         let (outcome, aborted) = match run {
             WorkerRun::Complete(Some(published)) => (outcome(published.tex_outcome), None),
             WorkerRun::Complete(None) | WorkerRun::Cancelled => (Outcome::Warnings, None),
@@ -610,59 +622,82 @@ impl<P: ResourceProvider + 'static, B: Backend + 'static, H: SessionHost> Previe
         let frame = self.processor.sink_mut().take();
         let published = frame.is_some();
 
-        let raster = self.raster;
-        let (pages, changed, removed, visuals) = match frame {
-            Some(frame) => (
-                frame
-                    .pages_svg
-                    .iter()
-                    .filter(|_| !raster)
-                    .map(|page| RenderedPage {
-                        index: page.page_index,
-                        svg: page.svg.to_string(),
-                    })
-                    .collect(),
-                frame.changed.clone(),
-                frame.removed.clone(),
-                frame.pages.clone(),
-            ),
+        let (page_count, changed, removed) = match frame {
+            Some(frame) => (frame.page_count, frame.changed, frame.removed),
             None => Default::default(),
         };
+        let changed_indices: Vec<usize> = changed.iter().map(|page| page.page_index).collect();
 
         let (rasters, raster_ms) = if published {
-            self.rasterize_changed(&changed)?
+            // The frame is published, so report it and let the viewer ask for its stale pages again.
+            self.rasterize_changed(&changed_indices)
+                .unwrap_or_else(|error| {
+                    messages.push(format!("{error:#}"));
+                    (Vec::new(), 0.0)
+                })
         } else {
             (Vec::new(), 0.0)
         };
 
-        let page_sizes: Vec<[f32; 2]> = visuals.iter().map(|page| page.size_bp).collect();
-        let page_overlays = visuals
-            .iter()
-            .map(|page| PageOverlay {
-                links: page.links.clone(),
-                destinations: page.destinations.clone(),
-            })
-            .collect();
-        let approximated = unsupported_summary(&visuals);
-        if !approximated.is_empty() {
-            messages.push(format!(
-                "the renderer approximated: {}",
-                approximated.join(", ")
-            ));
+        if published {
+            let approximated = unsupported_summary(
+                self.processor
+                    .pipeline()
+                    .publisher()
+                    .belief()
+                    .pages()
+                    .iter()
+                    .map(|page| &page.visual),
+            );
+            if !approximated.is_empty() {
+                messages.push(format!(
+                    "the renderer approximated: {}",
+                    approximated.join(", ")
+                ));
+            }
+        }
+
+        let raster = self.raster;
+        let mut pages = Vec::new();
+        let mut page_info = Vec::with_capacity(changed.len());
+        for page in changed {
+            if !raster {
+                pages.push(RenderedPage {
+                    index: page.page_index,
+                    svg: page.svg.to_string(),
+                });
+            }
+            page_info.push(PageInfo {
+                index: page.page_index,
+                size_bp: page.visual.size_bp,
+                overlay: PageOverlay {
+                    links: page.visual.links,
+                    destinations: page.visual.destinations,
+                },
+            });
         }
 
         metrics.pages_rendered += rasters.len();
         metrics.render_ms += raster_ms;
 
+        // Taken only once nothing can fail, so a lost report is covered by the next.
+        let log = self.transcript.patch(
+            self.processor
+                .engine()
+                .written_file(&self.log_name)
+                .as_deref()
+                .unwrap_or_default(),
+        );
+        let diagnostics = self.processor.engine_mut().take_diagnostics_patch();
+
         Ok(CompileOutput {
             published,
             pages,
             rasters,
-            changed,
+            changed: changed_indices,
             removed,
-            page_count: page_sizes.len(),
-            page_sizes,
-            page_overlays,
+            page_count,
+            page_info,
             log,
             outcome,
             aborted,
@@ -680,6 +715,15 @@ struct Staged {
     text: Arc<str>,
     /// Lets UTF-16 offsets be used as byte offsets without a scan.
     ascii: bool,
+    /// Where the last edit ended, so the next one, usually close by, scans from there.
+    mark: Mark,
+}
+
+/// A UTF-16 offset into a text and the byte offset of the same character boundary.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Mark {
+    units: usize,
+    byte: usize,
 }
 
 impl Staged {
@@ -688,6 +732,7 @@ impl Staged {
         Self {
             text: Arc::from(text),
             ascii,
+            mark: Mark::default(),
         }
     }
 
@@ -699,7 +744,7 @@ impl Staged {
         let (from, to) = if self.ascii {
             (edit.from, edit.to)
         } else {
-            let from = byte_offset(&self.text, edit.from)?;
+            let from = byte_offset_from(&self.text, self.mark, edit.from)?;
             (
                 from,
                 from + byte_offset(&self.text[from..], edit.to - edit.from)?,
@@ -715,11 +760,31 @@ impl Staged {
         Some(Self {
             text: Arc::from(text),
             ascii: self.ascii && edit.insert.is_ascii(),
+            mark: Mark {
+                units: edit.from + edit.insert.encode_utf16().count(),
+                byte: from + edit.insert.len(),
+            },
         })
     }
 }
 
 /// The byte offset `units` UTF-16 code units into `text`, if one falls there.
+/// The byte offset `units` UTF-16 units into `text`, scanning from `mark` either way.
+fn byte_offset_from(text: &str, mark: Mark, units: usize) -> Option<usize> {
+    if units >= mark.units {
+        return byte_offset(text.get(mark.byte..)?, units - mark.units)
+            .map(|offset| mark.byte + offset);
+    }
+    let mut counted = mark.units;
+    for (offset, character) in text.get(..mark.byte)?.char_indices().rev() {
+        counted = counted.checked_sub(character.len_utf16())?;
+        if counted <= units {
+            return (counted == units).then_some(offset);
+        }
+    }
+    None
+}
+
 fn byte_offset(text: &str, units: usize) -> Option<usize> {
     let mut counted = 0;
     for (offset, character) in text.char_indices() {
@@ -771,7 +836,7 @@ impl Drop for PdfFileRegistryLoan {
 }
 
 /// Constructs the renderer had to approximate, counted across the document.
-fn unsupported_summary(visuals: &[PageVisual]) -> Vec<String> {
+fn unsupported_summary<'a>(visuals: impl Iterator<Item = &'a PageVisual>) -> Vec<String> {
     let mut counts: HashMap<&str, u64> = HashMap::new();
 
     for page in visuals {
@@ -790,7 +855,7 @@ fn unsupported_summary(visuals: &[PageVisual]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{SourceEdit, Staged, byte_offset};
+    use super::{Mark, SourceEdit, Staged, byte_offset};
 
     fn edit(from: usize, to: usize, insert: &str) -> SourceEdit {
         SourceEdit {
@@ -834,6 +899,41 @@ mod tests {
         assert!(!staged.ascii);
         let next = staged.splice(&edit(3, 4, "c")).unwrap();
         assert_eq!(&*next.text, "a😀c");
+    }
+
+    #[test]
+    fn edits_on_either_side_of_the_last_one_land_past_wide_characters() {
+        // Each emoji is two UTF-16 units and four UTF-8 bytes.
+        let staged = Staged::new("é1😀2😀3".into());
+        let after_end = staged.splice(&edit(8, 8, "!")).unwrap();
+        assert_eq!(&*after_end.text, "é1😀2😀3!");
+        assert_eq!(after_end.mark, Mark { units: 9, byte: 14 });
+
+        let before = after_end.splice(&edit(4, 5, "two")).unwrap();
+        assert_eq!(&*before.text, "é1😀two😀3!");
+        assert_eq!(before.mark, Mark { units: 7, byte: 10 });
+
+        let after = before.splice(&edit(9, 10, "three")).unwrap();
+        assert_eq!(&*after.text, "é1😀two😀three!");
+        assert_eq!(
+            after.mark,
+            Mark {
+                units: 14,
+                byte: 19
+            }
+        );
+    }
+
+    #[test]
+    fn a_range_inside_a_surrogate_pair_is_refused_either_side_of_the_mark() {
+        let staged = Staged::new("😀a😀".into())
+            .splice(&edit(3, 3, "b"))
+            .unwrap();
+        assert_eq!(staged.mark, Mark { units: 4, byte: 6 });
+        assert!(staged.splice(&edit(1, 1, "x")).is_none());
+        assert!(staged.splice(&edit(5, 5, "x")).is_none());
+        assert_eq!(&*staged.splice(&edit(0, 0, "x")).unwrap().text, "x😀ab😀");
+        assert_eq!(&*staged.splice(&edit(6, 6, "x")).unwrap().text, "😀ab😀x");
     }
 
     #[test]
