@@ -40,7 +40,11 @@ impl<P: ResourceProvider> Walker<'_, P> {
         text: &str,
     ) -> Result<bool, RenderError> {
         if let Some(args) = keyword_args(text, "pdf:btrans") {
-            let transform = parse_named_matrix(args).unwrap_or(Matrix::IDENTITY);
+            // dvipdfmx saves no state for a transform it cannot read, so etrans then underflows.
+            let Some(transform) = parse_transform(args) else {
+                self.unsupported("malformed-pdf-transform")?;
+                return Ok(true);
+            };
             self.state.pdf_graphics.begin_transform(transform, x, y);
             self.state.ledger.record_supported("pdf-begin-transform");
             return Ok(true);
@@ -383,10 +387,66 @@ fn parse_matrix(tokens: &[&str]) -> Option<Matrix> {
     Some(Matrix { a, b, c, d, e, f })
 }
 
-fn parse_named_matrix(args: &str) -> Option<Matrix> {
+/// A TeX unit dvipdfmx accepts after a length, with or without `true`.
+fn is_unit(word: &str) -> bool {
+    let unit = word.strip_prefix("true").unwrap_or(word);
+    matches!(
+        unit,
+        "pt" | "in" | "cm" | "mm" | "bp" | "pc" | "dd" | "cc" | "sp"
+    )
+}
+
+/// A dvipdfmx transformation: `matrix`, or `scale`, `xscale`, `yscale` and `rotate`
+/// in degrees, as `spc_read_dimtrns_pdfm` reads them. Dimension keys are skipped.
+fn parse_transform(args: &str) -> Option<Matrix> {
     let tokens: Vec<_> = args.split_whitespace().collect();
-    let index = tokens.iter().position(|token| *token == "matrix")?;
-    parse_matrix(tokens.get(index + 1..index + 7)?)
+    let number = |token: Option<&&str>| token?.parse::<f32>().ok();
+    let (mut scale, mut xscale, mut yscale, mut rotate, mut matrix) = (None, None, None, 0.0, None);
+    let mut index = 0;
+    while let Some(&key) = tokens.get(index) {
+        index += 1;
+        match key {
+            "scale" => scale = Some(number(tokens.get(index))?),
+            "xscale" => xscale = Some(number(tokens.get(index))?),
+            "yscale" => yscale = Some(number(tokens.get(index))?),
+            "rotate" => rotate = number(tokens.get(index))?,
+            "matrix" => {
+                matrix = Some(parse_matrix(tokens.get(index..index + 6)?)?);
+                index += 5;
+            }
+            "width" | "height" | "depth" => {
+                let value = tokens.get(index)?;
+                // A unit may follow the number as its own word.
+                if value.parse::<f32>().is_ok()
+                    && tokens.get(index + 1).is_some_and(|unit| is_unit(unit))
+                {
+                    index += 1;
+                }
+            }
+            "clip" => {}
+            "bbox" => index += 3,
+            "hide" => continue,
+            _ => return None,
+        }
+        index += 1;
+    }
+    if scale.is_some() && (xscale.is_some() || yscale.is_some()) {
+        return None;
+    }
+    if let Some(matrix) = matrix {
+        return Some(matrix);
+    }
+    let xscale = xscale.or(scale).unwrap_or(1.0);
+    let yscale = yscale.or(scale).unwrap_or(1.0);
+    let (sin, cos) = rotate.to_radians().sin_cos();
+    Some(Matrix {
+        a: normalize_zero(xscale * cos),
+        b: normalize_zero(xscale * sin),
+        c: normalize_zero(-yscale * sin),
+        d: normalize_zero(yscale * cos),
+        e: 0.0,
+        f: 0.0,
+    })
 }
 
 pub(super) fn parse_image_special(text: &str) -> Option<ImageSpecial> {
@@ -453,4 +513,38 @@ fn parse_image_dimension(value: &str) -> Option<f32> {
         _ => return None,
     };
     Some(normalize_zero(number * scale))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rounded(matrix: Matrix) -> [f32; 6] {
+        [matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f]
+            .map(|value| normalize_zero((value * 1000.0).round() / 1000.0))
+    }
+
+    #[test]
+    fn transforms_read_as_dvipdfmx_reads_them() {
+        let read = |args| parse_transform(args).map(rounded);
+        assert_eq!(read(" rotate 90"), Some([0.0, 1.0, -1.0, 0.0, 0.0, 0.0]));
+        assert_eq!(read(" rotate 180"), Some([-1.0, 0.0, 0.0, -1.0, 0.0, 0.0]));
+        assert_eq!(
+            read(" xscale -1 yscale 1"),
+            Some([-1.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+        );
+        assert_eq!(
+            read(" scale 2 rotate 90"),
+            Some([0.0, 2.0, -2.0, 0.0, 0.0, 0.0])
+        );
+        assert_eq!(
+            read(" rotate 90 matrix 2 0 0 3 4 5"),
+            Some([2.0, 0.0, 0.0, 3.0, 4.0, 5.0])
+        );
+        assert_eq!(read(" width 3 cm rotate 90"), read(" rotate 90"));
+        assert_eq!(read(""), Some([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]));
+        assert_eq!(read(" scale 2 xscale 3"), None);
+        assert_eq!(read(" rotate"), None);
+        assert_eq!(read(" spin 90"), None);
+    }
 }

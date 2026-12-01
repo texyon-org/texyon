@@ -1,7 +1,6 @@
 # case	reason the preview draws it differently from xdvipdfmx's PDF
 cov-layout-fontspec_options	the preview draws vertical native glyphs upright and unrotated
 latex2e/required/graphics/testfiles/tlb3873	the preview does not draw the page background color
-latex2e/required/graphics/testfiles/tlb4296	the preview draws rotated and reflected boxes unrotated, without a warning
 latex2e/required/graphics/testfiles/utf8-filenames-001	the preview does not draw PostScript pictures (PSfile)
 latex2e/required/latex-lab/testfiles-OR-luatex/tagging-001	the preview skips pdf: specials, and the block debug labels differ from the PDF
 latex2e/required/latex-lab/testfiles-OR/tagging-001	the preview skips pdf: specials, and the block debug labels differ from the PDF
