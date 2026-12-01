@@ -10,6 +10,7 @@ mod mupdf;
 mod native;
 mod pack;
 mod pgo;
+mod pixels;
 mod process;
 mod project;
 mod scenario;
@@ -92,6 +93,29 @@ enum Task {
         rounds: usize,
         /// Project directories around a main.tex, or .tex files. The corpus fixtures by default.
         documents: Vec<PathBuf>,
+    },
+    /// Compare the preview's drawing of an XDV, or another PDF, with a reference PDF.
+    Pixels {
+        /// The `texyon` binary that draws XDVs, built with preview-mupdf.
+        #[arg(long)]
+        texyon: PathBuf,
+        /// The bundle the XDV's fonts and pictures come from.
+        #[arg(long)]
+        bundle: Option<PathBuf>,
+        /// Pixels per inch.
+        #[arg(long, default_value_t = 100)]
+        dpi: u16,
+        /// Compare at most this many pages, from the first.
+        #[arg(long)]
+        max_pages: Option<usize>,
+        /// Where PNGs of the pages that differ go.
+        #[arg(long)]
+        out: PathBuf,
+        /// The reference PDF.
+        reference: PathBuf,
+        /// The XDV or PDF files to compare with it.
+        #[arg(required = true)]
+        actual: Vec<PathBuf>,
     },
     /// Check that incremental typesetting matches fresh sessions on documents.
     Differential {
@@ -189,6 +213,25 @@ fn main() -> Result<()> {
             rounds,
             documents,
         } => bench::run(&host.host()?, &or_defaults(documents), rounds),
+        Task::Pixels {
+            texyon,
+            bundle,
+            dpi,
+            max_pages,
+            out,
+            reference,
+            actual,
+        } => pixels::run(
+            &pixels::Options {
+                texyon,
+                bundle,
+                dpi,
+                max_pages,
+                out,
+            },
+            &reference,
+            &actual,
+        ),
         Task::Differential { host, documents } => {
             differential::run(&host.host()?, &or_defaults(documents))
         }
