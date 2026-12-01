@@ -1,0 +1,37 @@
+# case	reason the preview draws it differently from xdvipdfmx's PDF
+cov-layout-fontspec_options	the preview draws vertical native glyphs upright and unrotated
+latex2e/required/graphics/testfiles/tlb3873	the preview does not draw the page background color
+latex2e/required/graphics/testfiles/tlb4296	the preview draws rotated and reflected boxes unrotated, without a warning
+latex2e/required/graphics/testfiles/utf8-filenames-001	the preview does not draw PostScript pictures (PSfile)
+latex2e/required/latex-lab/testfiles-OR-luatex/tagging-001	the preview skips pdf: specials, and the block debug labels differ from the PDF
+latex2e/required/latex-lab/testfiles-OR/tagging-001	the preview skips pdf: specials, and the block debug labels differ from the PDF
+latex2e/required/latex-lab/testfiles-block/blocks-item-01	the preview skips pdf: specials, and the block debug labels differ from the PDF
+latex2e/required/latex-lab/testfiles-block/blocks-item-02	the preview skips pdf: specials, and the block debug labels differ from the PDF
+latex2e/required/latex-lab/testfiles-block/blocks-item-04	the preview skips pdf: specials, and the block debug labels differ from the PDF
+latex2e/required/latex-lab/testfiles-block/blocks-list-01b	the preview skips pdf: specials, and the block debug labels differ from the PDF
+latex2e/required/latex-lab/testfiles-block/blocks-list-02b	the preview skips pdf: specials, and the block debug labels differ from the PDF
+latex2e/required/latex-lab/testfiles-block/blocks-list-03b	the preview skips pdf: specials, and the block debug labels differ from the PDF
+latex2e/required/latex-lab/testfiles-block/blocks-quote-01	the preview skips pdf: specials, and the block debug labels differ from the PDF
+latex2e/required/latex-lab/testfiles-block/blocks-trivlist-01	the preview skips pdf: specials, and the block debug labels differ from the PDF
+latex2e/required/latex-lab/testfiles-block/blocks-trivlist-02	the preview skips pdf: specials, and the block debug labels differ from the PDF
+latex2e/required/latex-lab/testfiles-block/gallery-III	the preview skips pdf: specials, and the block debug labels differ from the PDF
+latex2e/required/latex-lab/testfiles-block/gallery-III-with-sec	the preview skips pdf: specials, and the block debug labels differ from the PDF
+latex2e/required/latex-lab/testfiles-block/gallery-III-with-sec-tagging-off	the preview skips pdf: specials, and the block debug labels differ from the PDF
+latex2e/required/latex-lab/testfiles-block/ptag-001	the preview skips pdf: specials, and the block debug labels differ from the PDF
+latex2e/required/latex-lab/testfiles-block/tagging-0097	the preview skips pdf: specials, and the block debug labels differ from the PDF
+latex2e/required/latex-lab/testfiles-graphic/graphic-001	the preview skips pdf: specials and draws tagged graphics as dark boxes
+latex2e/required/latex-lab/testfiles-graphic/graphic-002	the preview skips pdf: specials and draws tagged graphics as dark boxes
+latex2e/required/latex-lab/testfiles-graphic/graphic-003	the preview skips pdf: specials and draws tagged graphics as dark boxes
+latex2e/required/latex-lab/testfiles-graphic/graphic-004-angle	the preview skips pdf: specials and draws tagged graphics as dark boxes
+latex2e/required/latex-lab/testfiles-graphic/graphic-005-trim	the preview skips pdf: specials and draws tagged graphics as dark boxes
+latex2e/required/latex-lab/testfiles-graphic/graphic-006-width	the preview skips pdf: specials and draws tagged graphics as dark boxes
+latex2e/required/latex-lab/testfiles-graphic/graphic-007-corr	the preview skips pdf: specials and draws tagged graphics as dark boxes
+latex2e/required/latex-lab/testfiles-graphic/graphic-008-alt	the preview skips pdf: specials and draws tagged graphics as dark boxes
+latex2e/required/latex-lab/testfiles-graphic/graphic-009-rotatebox	the preview skips pdf: specials and draws tagged graphics as dark boxes
+latex2e/required/latex-lab/testfiles-graphic/graphic-011-picture	the preview skips pdf: specials and draws tagged graphics as dark boxes
+latex2e/required/latex-lab/testfiles-graphic/graphic-012-scale	the preview skips pdf: specials and draws tagged graphics as dark boxes
+latex2e/required/latex-lab/testfiles-graphic/graphic-faults	the preview skips pdf: specials and draws tagged graphics as dark boxes
+latex2e/required/tools/testfiles/tnfss1	xdvipdfmx's whole-unit glyph widths drift a long typewriter line across a tile edge
+latex3/l3experimental/xcoffins/testfiles/xcoffins003	the preview skips pdf: specials
+latex3/l3kernel/testfiles-backend/m3color004	the preview skips pdf: specials
+latex3/l3kernel/testfiles-backend/m3color006	the preview skips pdf: specials

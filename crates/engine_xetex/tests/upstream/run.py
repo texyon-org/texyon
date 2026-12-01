@@ -15,7 +15,12 @@ Suites:
     tldocs  the package documentation in TeX Live's doc tree
     all     every suite
 
-Needs Linux, TeX Live 2026, a C compiler and, for --pixels, pdftoppm. The
+With --preview-pixels, the live preview's drawing of each matching case's XDV
+must also match TeX Live's xdvipdfmx PDF of it, see preview.py. A difference
+with a known cause is listed in known-preview.tsv.
+
+Needs Linux, TeX Live 2026, a C compiler, for --pixels pdftoppm, and for
+--preview-pixels mutool and a texyon built with preview-mupdf. The
 environment variables XETEX (TeX Live's xetex), TEXYON (default
 target/release/texyon), UPSTREAM_WORK (default target/upstream-diff) and
 TEXYON_CORPUS_DIR (default ~/.cache/texyon-corpus) override the defaults.
@@ -34,6 +39,7 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_compl
 from pathlib import Path
 
 import latex
+import preview
 import xdv
 
 HERE = Path(__file__).resolve().parent
@@ -74,6 +80,12 @@ def make_bundle():
     texmf = Path(XETEX).resolve().parents[2] / "texmf-dist"
     for rel in (FONTS / "texlive.txt").read_text().split():
         shutil.copy(texmf / rel, bundle / Path(rel).name)
+    # The preview draws the TFM fonts from their Type 1 outlines, as xdvipdfmx does.
+    kpsewhich = Path(XETEX).with_name("kpsewhich")
+    names = ["pdftex.map", *(f.stem + ".pfb" for f in bundle.glob("*.tfm"))]
+    found = subprocess.run([kpsewhich, *names], stdout=subprocess.PIPE, text=True, check=False)
+    for path in found.stdout.split():
+        shutil.copy(path, bundle / Path(path).name)
     for pl in sorted(FONTS.glob("*.pl")):
         subprocess.run([PLTOTF, pl, bundle / (pl.stem + ".tfm")], check=True, stdout=subprocess.DEVNULL)
     # The engine looks formats up under the bundle names it kept from Tectonic.
@@ -195,14 +207,14 @@ def load_list(path):
     return entries
 
 
-def compare_probe(name, src, bundle, fmtdir):
+def compare_probe(name, src, bundle, fmtdir, preview_pixels=False):
     try:
         tl = run_tl(name, src, bundle, fmtdir)
         ours = run_texyon(name, src, bundle)
     except UpstreamCrash as e:
-        return name, [f"<crash: {e}>"]
+        return name, [f"<crash: {e}>"], None
     except (OSError, subprocess.TimeoutExpired) as e:
-        return name, [f"<error: {e}>"]
+        return name, [f"<error: {e}>"], None
     diffs = []
     a, b = norm_log(tl / "probe.log"), norm_log(ours / "probe.log")
     if a != b:
@@ -212,12 +224,18 @@ def compare_probe(name, src, bundle, fmtdir):
     a, b = xdv.pages(tl / "probe.xdv"), xdv.pages(ours / "probe.xdv")
     if a != b and not fatal:
         diffs += difflib.unified_diff(a, b, "upstream.xdv", "texyon.xdv", lineterm="", n=2)
-    return name, diffs
+    drawn = None
+    if preview_pixels and not diffs and any(line.startswith("bop") for line in b):
+        drawn = preview.compare(
+            str(Path(XETEX).with_name("xdvipdfmx")), dict(tl_env(bundle, fmtdir), T1FONTS=f"{bundle}:"),
+            ours / "probe.xdv", TEXYON, bundle, WORK / "preview" / name, PROBE_TIMEOUT)
+    return name, diffs, drawn
 
 
 def run_probes(args):
     for old in WORK.glob("*.diff"):
         old.unlink()
+    shutil.rmtree(WORK / "preview", ignore_errors=True)
     bundle = make_bundle()
     fmtdir = make_tl_format(bundle)
     root = args.probes.resolve()
@@ -231,11 +249,12 @@ def run_probes(args):
     if todo:
         compare_probe(*todo[0], bundle, fmtdir)
     with ThreadPoolExecutor(args.jobs) as ex:
-        results = list(ex.map(lambda t: compare_probe(*t, bundle, fmtdir), todo))
+        results = list(ex.map(
+            lambda t: compare_probe(*t, bundle, fmtdir, args.preview_pixels), todo))
 
     known = load_list(KNOWN)
     passed = crashed = failed = allowed = 0
-    for name, diffs in results:
+    for name, diffs, _ in results:
         if not diffs:
             passed += 1
             if name in known:
@@ -256,15 +275,47 @@ def run_probes(args):
         (WORK / f"{name}.diff").write_text("\n".join(diffs) + "\n")
     print(f"\n{len(todo)} probes: {passed} match, {allowed} known, {failed} diverge, "
           f"{crashed} upstream crashes (diffs in {WORK})")
+    if args.preview_pixels:
+        failed = report_preview([(name, drawn) for name, _, drawn in results], WORK / "preview",
+                                args.verbose) or failed
     return failed > 0
 
 
-def compare_case(tl, case, cache, keep, pixels):
-    status, diffs = latex.compare(tl, case, cache, keep, pixels)
+def report_preview(results, outdir, verbose):
+    """Prints the preview pixel results of (name, result) pairs. Returns whether any is new."""
+    known = load_list(preview.KNOWN)
+    counts = {}
+    for name, drawn in results:
+        if drawn is None:
+            continue
+        status, notes = drawn
+        if status == preview.SAME:
+            if name in known:
+                print(f"STALE  {name} is in {preview.KNOWN.name} but now draws the same")
+        elif status == preview.NO_REFERENCE:
+            pass
+        elif name in known:
+            status = "known"
+        else:
+            print(f"PREVIEW {status.upper():8} {name}")
+            if verbose:
+                print("\n".join(notes))
+        counts[status] = counts.get(status, 0) + 1
+        if notes and status != preview.SAME:
+            outdir.mkdir(parents=True, exist_ok=True)
+            (outdir / f"{name.replace('/', '-')}.txt").write_text("\n".join(notes) + "\n")
+    summary = ", ".join(f"{v} {k}" for k, v in sorted(counts.items()))
+    print(f"preview pixels: {sum(counts.values())} cases, {summary or 'none drawn'} "
+          f"(notes and PNGs in {outdir})")
+    return counts.get(preview.DIFFER, 0) + counts.get(preview.ERROR, 0) > 0
+
+
+def compare_case(tl, case, cache, keep, pixels, preview_pixels):
+    status, diffs, drawn = latex.compare(tl, case, cache, keep, pixels, preview_pixels)
     if diffs:
         out = tl.work / "diffs" / (case.name.replace("/", "-") + ".diff")
         out.write_text("\n".join(diffs) + "\n")
-    return case, status, diffs
+    return case, status, diffs, drawn
 
 
 def run_latex(args, suites):
@@ -286,14 +337,15 @@ def run_latex(args, suites):
     diffdir.mkdir(parents=True, exist_ok=True)
     for old in diffdir.glob("*.diff"):
         old.unlink()
+    shutil.rmtree(tl.work / "preview", ignore_errors=True)
 
     cases.sort(key=lambda c: c.cost(), reverse=True)
     tl.warm_texyon()
     results = []
     tally = {}
 
-    def finished(n, case, status, diffs):
-        results.append((case, status, diffs))
+    def finished(n, case, status, diffs, drawn):
+        results.append((case, status, diffs, drawn))
         tally[status] = tally.get(status, 0) + 1
         if status not in ("match", "match-nopages"):
             print(f"[{n}/{len(cases)}] {status.upper():16} {case.name}", flush=True)
@@ -303,25 +355,27 @@ def run_latex(args, suites):
 
     requeued = []
     with latex.Governor(tl.work), ProcessPoolExecutor(args.jobs) as ex:
-        futures = [ex.submit(compare_case, tl, c, cache, args.keep, args.pixels) for c in cases]
+        futures = [ex.submit(compare_case, tl, c, cache, args.keep, args.pixels,
+                             args.preview_pixels) for c in cases]
         n = 0
         for future in as_completed(futures):
-            case, status, diffs = future.result()
+            case, status, diffs, drawn = future.result()
             if status == "requeue":
                 print(f"[{n}/{len(cases)}] {'REQUEUE':16} {case.name} (low memory, reruns alone)",
                       flush=True)
                 requeued.append(case)
             else:
                 n += 1
-                finished(n, case, status, diffs)
+                finished(n, case, status, diffs, drawn)
         # One at a time, so the governor has nothing to stop.
         for case in requeued:
             n += 1
-            finished(n, *compare_case(tl, case, cache, args.keep, args.pixels))
+            finished(n, *compare_case(tl, case, cache, args.keep, args.pixels,
+                                      args.preview_pixels))
 
     known = load_list(KNOWN)
     counts = {}
-    for case, status, diffs in results:
+    for case, status, diffs, _ in results:
         if status.startswith("diverge") and case.name in known:
             status = "known"
         counts[(case.suite, status)] = counts.get((case.suite, status), 0) + 1
@@ -333,7 +387,11 @@ def run_latex(args, suites):
         summary = ", ".join(f"{v} {k}" for k, v in sorted(row.items()))
         print(f"{suite}: {sum(row.values())} cases, {summary}")
     print(f"(diffs in {diffdir})")
-    return any(s.startswith("diverge") or s == "timeout" for (_, s) in counts)
+    failed = any(s.startswith("diverge") or s == "timeout" for (_, s) in counts)
+    if args.preview_pixels:
+        failed = report_preview([(c.name, drawn) for c, _, _, drawn in results],
+                                tl.work / "preview", args.verbose) or failed
+    return failed
 
 
 def main():
@@ -345,6 +403,8 @@ def main():
                     help="comma-separated: probes, " + ", ".join(latex.SUITES) + ", or all")
     ap.add_argument("--keep", action="store_true", help="keep TeXyoN's outputs of diverging cases")
     ap.add_argument("--pixels", action="store_true", help="render diverging XDVs and compare their pages")
+    ap.add_argument("--preview-pixels", action="store_true",
+                    help="also compare the preview's drawing of matching cases with xdvipdfmx's PDF")
     ap.add_argument("--timeout-scale", type=int, default=1,
                     help="multiply each case's timeout, for documents that are just slow")
     ap.add_argument("filters", nargs="*", help="run only cases whose name contains one")
@@ -354,6 +414,8 @@ def main():
         sys.exit(f"TeX Live's xetex not found at {XETEX} (set XETEX)")
     if not Path(TEXYON).exists():
         sys.exit(f"texyon not found at {TEXYON} (cargo build --release, or set TEXYON)")
+    if args.preview_pixels and (why := preview.check_tools(TEXYON)):
+        sys.exit(why)
     suites = ["probes", *latex.SUITES] if args.suite == "all" else args.suite.split(",")
     unknown = [s for s in suites if s != "probes" and s not in latex.SUITES]
     if unknown:
