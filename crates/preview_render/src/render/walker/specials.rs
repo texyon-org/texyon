@@ -10,6 +10,11 @@ use crate::units::normalize_zero;
 use super::super::ImageKind;
 use super::Walker;
 
+/// Arguments of the `pdf:` special `keyword`, which dvipdfmx lets spaces precede.
+fn pdf_args<'a>(text: &'a str, keyword: &str) -> Option<&'a str> {
+    keyword_args(text.strip_prefix("pdf:")?.trim_start(), keyword)
+}
+
 /// Arguments after `keyword` when `text` is exactly it or it plus a space.
 fn keyword_args<'a>(text: &'a str, keyword: &str) -> Option<&'a str> {
     let rest = text.strip_prefix(keyword)?;
@@ -17,8 +22,10 @@ fn keyword_args<'a>(text: &'a str, keyword: &str) -> Option<&'a str> {
 }
 
 impl<P: ResourceProvider> Walker<'_, P> {
+    /// Set the color-stack colors, which dvipdfmx carries into the next page.
     fn set_colors(&mut self, fill: Color, line: Color) {
         self.state.color = fill;
+        self.state.stack_colors = (fill, line);
         self.state.pdf_graphics.set_colors(fill, line);
     }
 
@@ -39,7 +46,10 @@ impl<P: ResourceProvider> Walker<'_, P> {
         y: i32,
         text: &str,
     ) -> Result<bool, RenderError> {
-        if let Some(args) = keyword_args(text, "pdf:btrans") {
+        if let Some(args) = ["btrans", "begintransform", "begintrans", "bt"]
+            .into_iter()
+            .find_map(|keyword| pdf_args(text, keyword))
+        {
             // dvipdfmx saves no state for a transform it cannot read, so etrans then underflows.
             let Some(transform) = parse_transform(args) else {
                 self.unsupported("malformed-pdf-transform")?;
@@ -49,7 +59,24 @@ impl<P: ResourceProvider> Walker<'_, P> {
             self.state.ledger.record_supported("pdf-begin-transform");
             return Ok(true);
         }
-        if text == "pdf:etrans" {
+        // pgf wraps each picture in these: save, then move the origin to the pen.
+        if pdf_args(text, "bcontent").is_some() {
+            self.state
+                .pdf_graphics
+                .begin_transform(Matrix::IDENTITY, x, y);
+            self.state.ledger.record_supported("pdf-begin-content");
+            return Ok(true);
+        }
+        if pdf_args(text, "econtent").is_some() {
+            if self.restore_graphics("pdf-content-stack-underflow")? {
+                self.state.ledger.record_supported("pdf-end-content");
+            }
+            return Ok(true);
+        }
+        if ["etrans", "endtransform", "endtrans", "et"]
+            .into_iter()
+            .any(|keyword| pdf_args(text, keyword).is_some())
+        {
             if self.restore_graphics("pdf-transform-stack-underflow")? {
                 self.state.ledger.record_supported("pdf-end-transform");
             }
@@ -155,8 +182,6 @@ impl<P: ResourceProvider> Walker<'_, P> {
                 | "pagesize"
                 | "majorversion"
                 | "minorversion"
-                | "bcontent"
-                | "econtent"
                 | "bxobj"
                 | "exobj"
                 | "bform"
@@ -223,9 +248,9 @@ impl<P: ResourceProvider> Walker<'_, P> {
             .map(parse_color_spec)
             .or_else(|| keyword_args(text, "x:backgroundcolor").map(parse_pdfm_color))
             .or_else(|| {
-                ["pdf:bgcolor", "pdf:bgc", "pdf:bbc", "pdf:bbg"]
+                ["bgcolor", "bgc", "bbc", "bbg"]
                     .into_iter()
-                    .find_map(|keyword| keyword_args(text, keyword))
+                    .find_map(|keyword| pdf_args(text, keyword))
                     .map(parse_pdfm_color)
             });
         if let Some(color) = background {
@@ -238,11 +263,7 @@ impl<P: ResourceProvider> Walker<'_, P> {
             }
             return Ok(true);
         }
-        let keyword = |names: &[&str]| {
-            names
-                .iter()
-                .find_map(|name| keyword_args(text, &format!("pdf:{name}")))
-        };
+        let keyword = |names: &[&str]| names.iter().find_map(|name| pdf_args(text, name));
         if let Some(args) = keyword(&["bcolor", "bc", "begincolor", "bgray", "bg", "begingray"]) {
             let (fill, stroke) = parse_pdfm_fill_stroke(args, self.state.pdf_graphics.colors());
             self.state
@@ -299,6 +320,8 @@ impl<P: ResourceProvider> Walker<'_, P> {
                     self.unsupported("malformed-color")?;
                     return Ok(true);
                 };
+                // Like dvips, a color without push replaces the whole stack.
+                self.state.color_stack.clear();
                 self.set_colors(color, color);
             }
             self.state.ledger.record_supported("color");

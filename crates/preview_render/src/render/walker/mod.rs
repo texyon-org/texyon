@@ -49,6 +49,8 @@ pub(super) struct WalkState {
     pub(super) ledger: CoverageLedger,
     color: Color,
     color_stack: Vec<(Color, Color)>,
+    /// The fill and stroke colors on top of the color stack, which start each page.
+    stack_colors: (Color, Color),
     pdf_color_stacks: BTreeMap<i32, Vec<(Color, Color)>>,
     pdf_graphics: PdfGraphics,
     /// The page background, which dvipdfmx keeps until a special changes it.
@@ -111,6 +113,7 @@ impl<'a, P: ResourceProvider> Walker<'a, P> {
             ledger: CoverageLedger::default(),
             color: Color::BLACK,
             color_stack: Vec::new(),
+            stack_colors: (Color::BLACK, Color::BLACK),
             pdf_color_stacks: BTreeMap::new(),
             pdf_graphics: PdfGraphics::default(),
             background: Color::WHITE,

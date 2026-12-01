@@ -51,6 +51,9 @@ impl<P: ResourceProvider> XdvEvents for Walker<'_, P> {
             complete: true,
         });
         self.state.pdf_graphics.reset_page();
+        let (fill, line) = self.state.stack_colors;
+        self.state.color = fill;
+        self.state.pdf_graphics.set_colors(fill, line);
         Ok(())
     }
 
