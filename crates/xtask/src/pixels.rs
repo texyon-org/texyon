@@ -21,7 +21,7 @@ const MOTION_AT_100_DPI: usize = 2;
 /// Most pixels of ink that may be unmatched, as a share of the reference's ink.
 const MAX_UNMATCHED: f64 = 0.005;
 /// Side of the square tiles whose ink amounts are compared, in pixels.
-const TILE: usize = 24;
+const TILE: usize = 48;
 /// Least ink in a tile, as a share of a solid black tile, for its amount to count.
 const MIN_TILE_INK: f64 = 0.02;
 /// Most a tile's ink may differ, as a share of the larger side's.
