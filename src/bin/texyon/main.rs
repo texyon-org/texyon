@@ -23,7 +23,7 @@ use self::commands::bundle::BundleCommand;
         all(target_os = "windows", target_env = "msvc")
     )
 ))]
-use self::commands::preview::PreviewCommand;
+use self::commands::{draw::DrawCommand, preview::PreviewCommand};
 
 mod commands;
 mod compile;
@@ -64,6 +64,18 @@ enum Commands {
     ))]
     #[command(name = "preview")]
     Preview(PreviewCommand),
+
+    /// Draw the pages of an XDV file as the live preview does
+    #[cfg(all(
+        feature = "preview-mupdf",
+        any(
+            target_os = "linux",
+            target_os = "macos",
+            all(target_os = "windows", target_env = "msvc")
+        )
+    ))]
+    #[command(name = "draw")]
+    Draw(DrawCommand),
 }
 
 #[derive(ValueEnum, Clone, Debug)]
@@ -149,6 +161,15 @@ fn main() -> ExitCode {
             )
         ))]
         Commands::Preview(o) => o.customize(&mut customizations),
+        #[cfg(all(
+            feature = "preview-mupdf",
+            any(
+                target_os = "linux",
+                target_os = "macos",
+                all(target_os = "windows", target_env = "msvc")
+            )
+        ))]
+        Commands::Draw(o) => o.customize(&mut customizations),
     }
 
     let chatter_level = if customizations.minimal_chatter {
@@ -178,6 +199,15 @@ fn main() -> ExitCode {
             )
         ))]
         Commands::Preview(o) => o.execute(config, &mut *status),
+        #[cfg(all(
+            feature = "preview-mupdf",
+            any(
+                target_os = "linux",
+                target_os = "macos",
+                all(target_os = "windows", target_env = "msvc")
+            )
+        ))]
+        Commands::Draw(o) => o.execute(config, &mut *status),
     };
 
     // Returning lets atexit run, where an instrumented Windows build writes its profile.
