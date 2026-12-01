@@ -208,6 +208,25 @@ impl<P: ResourceProvider> Walker<'_, P> {
     }
 
     pub(super) fn apply_color_special(&mut self, text: &str) -> Result<bool, RenderError> {
+        let background = keyword_args(text, "background")
+            .map(parse_color_spec)
+            .or_else(|| keyword_args(text, "x:backgroundcolor").map(parse_pdfm_color))
+            .or_else(|| {
+                ["pdf:bgcolor", "pdf:bgc", "pdf:bbc", "pdf:bbg"]
+                    .into_iter()
+                    .find_map(|keyword| keyword_args(text, keyword))
+                    .map(parse_pdfm_color)
+            });
+        if let Some(color) = background {
+            match color {
+                Some(color) => {
+                    self.state.background = color;
+                    self.state.ledger.record_supported("background");
+                }
+                None => self.unsupported("malformed-background")?,
+            }
+            return Ok(true);
+        }
         if let Some(args) = keyword_args(text, "pdfcolorstackinit") {
             let Some((fill, line)) = parse_pdf_colors(args, self.state.pdf_graphics.colors())
             else {
@@ -326,6 +345,45 @@ fn parse_color_spec(spec: &str) -> Option<Color> {
             Some(Color::cmyk(cyan, magenta, yellow, black))
         }
         (_, []) => Color::dvips_named(model),
+        _ => None,
+    }
+}
+
+/// A color as dvipdfmx's `spc_read_color_pdf` reads it: an optional device color space
+/// name, then one, three or four numbers, bracketed or not, or a dvips color name.
+fn parse_pdfm_color(args: &str) -> Option<Color> {
+    let args = args.trim();
+    let (space, rest) = match args.strip_prefix('/') {
+        Some(named) => {
+            let end = named.find([' ', '[']).unwrap_or(named.len());
+            (Some(&named[..end]), &named[end..])
+        }
+        None => (None, args),
+    };
+    let rest = rest.trim();
+    let inner = match rest.strip_prefix('[') {
+        Some(open) => open.strip_suffix(']')?,
+        None => rest,
+    };
+    let values: Vec<f32> = inner
+        .split_whitespace()
+        .map_while(|value| value.parse().ok())
+        .collect();
+    let expected = match space {
+        None => None,
+        Some("DeviceGray") => Some(1),
+        Some("DeviceRGB") => Some(3),
+        Some("DeviceCMYK") => Some(4),
+        Some(_) => return None,
+    };
+    if expected.is_some_and(|count| count != values.len()) {
+        return None;
+    }
+    match values[..] {
+        [gray] => Some(Color::gray(gray)),
+        [red, green, blue] => Some(Color::rgb(red, green, blue)),
+        [cyan, magenta, yellow, black] => Some(Color::cmyk(cyan, magenta, yellow, black)),
+        [] if space.is_none() => Color::dvips_named(inner.split_whitespace().next()?),
         _ => None,
     }
 }
@@ -522,6 +580,20 @@ mod tests {
     fn rounded(matrix: Matrix) -> [f32; 6] {
         [matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f]
             .map(|value| normalize_zero((value * 1000.0).round() / 1000.0))
+    }
+
+    #[test]
+    fn pdf_colors_read_as_dvipdfmx_reads_them() {
+        assert_eq!(parse_pdfm_color("[1 0 0]"), Some(Color::rgb(1.0, 0.0, 0.0)));
+        assert_eq!(parse_pdfm_color(" 0.5"), Some(Color::gray(0.5)));
+        assert_eq!(
+            parse_pdfm_color("/DeviceCMYK [0 0 1 0]"),
+            Some(Color::cmyk(0.0, 0.0, 1.0, 0.0))
+        );
+        assert_eq!(parse_pdfm_color("Yellow"), Color::dvips_named("Yellow"));
+        assert_eq!(parse_pdfm_color("/DeviceRGB [1 0]"), None);
+        assert_eq!(parse_pdfm_color("[1 0"), None);
+        assert_eq!(parse_pdfm_color("/Pattern @p"), None);
     }
 
     #[test]

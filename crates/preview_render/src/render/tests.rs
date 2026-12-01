@@ -1,7 +1,9 @@
 use super::*;
 use crate::resource::{ResourceKind, ResourceRequest};
 use crate::testxdv::XdvBuilder;
-use crate::{Color, LinkAction, Matrix, Path, PositionedChar, PositionedGlyph, StrokeStyle};
+use crate::{
+    Color, LinkAction, Matrix, Path, PathCommand, PositionedChar, PositionedGlyph, StrokeStyle,
+};
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 
@@ -1029,4 +1031,39 @@ fn retained_page_rasterizes_like_its_svg() {
     assert!(rgb.iter().any(|&sample| sample < 128));
 
     assert!(renderer.render_retained(&[1], &mut backend).is_err());
+}
+
+#[test]
+fn background_fills_the_page_beneath_its_content() {
+    let mut renderer = HotRenderer::new(());
+    let analysis = renderer
+        .analyze(special_xdv(&[
+            "pdf:code 0 0 m 1 1 l S",
+            "background rgb 1 0 0",
+        ]))
+        .unwrap();
+    let plan = &analysis.plans[0];
+    let DrawOperation::PathFill {
+        path,
+        transform,
+        color,
+        ..
+    } = &plan.operations[0]
+    else {
+        panic!("the background is not drawn first");
+    };
+    assert_eq!(
+        path.commands,
+        [PathCommand::Rect(0.0, 0.0, plan.width_bp, plan.height_bp)]
+    );
+    assert_eq!(*transform, Matrix::IDENTITY);
+    assert_eq!(*color, Color::rgb(1.0, 0.0, 0.0));
+    assert!(matches!(
+        plan.operations[1],
+        DrawOperation::PathStroke { .. }
+    ));
+    assert!(plan.unsupported.is_empty());
+
+    let white = renderer.analyze(special_xdv(&["pdf:bgcolor [1]"])).unwrap();
+    assert!(white.plans[0].operations.is_empty());
 }

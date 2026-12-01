@@ -10,6 +10,7 @@ use std::sync::Arc;
 use texyon_xdv::FileType;
 
 use crate::RenderError;
+use crate::backend::{Matrix, Path, PathCommand};
 use crate::color::Color;
 use crate::fontmap::FontMap;
 use crate::pagesize::PageSizeState;
@@ -50,6 +51,8 @@ pub(super) struct WalkState {
     color_stack: Vec<(Color, Color)>,
     pdf_color_stacks: BTreeMap<i32, Vec<(Color, Color)>>,
     pdf_graphics: PdfGraphics,
+    /// The page background, which dvipdfmx keeps until a special changes it.
+    background: Color,
 }
 
 /// Walker state entering a page, enough to walk on from its begin-page opcode.
@@ -110,6 +113,7 @@ impl<'a, P: ResourceProvider> Walker<'a, P> {
             color_stack: Vec::new(),
             pdf_color_stacks: BTreeMap::new(),
             pdf_graphics: PdfGraphics::default(),
+            background: Color::WHITE,
         };
         Self::with_state(provider, artifacts, 0, FileType::Xdv, Vec::new(), state)
     }
@@ -213,6 +217,20 @@ impl<'a, P: ResourceProvider> Walker<'a, P> {
             let size = self.state.page_size.current();
             page.width_bp = size[0];
             page.height_bp = size[1];
+            if self.state.background != Color::WHITE {
+                // dvipdfmx fills the background at the end of the page, beneath its content.
+                page.operations.insert(
+                    0,
+                    DrawOperation::PathFill {
+                        path: Path {
+                            commands: vec![PathCommand::Rect(0.0, 0.0, size[0], size[1])],
+                        },
+                        even_odd: false,
+                        transform: Matrix::IDENTITY,
+                        color: self.state.background,
+                    },
+                );
+            }
             self.pages.push(page);
             self.state.page_size.finish_page();
         }
