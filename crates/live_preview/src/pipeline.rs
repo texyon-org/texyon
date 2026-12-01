@@ -93,7 +93,7 @@ impl<P: ResourceProvider, B: Backend> PreviewPipeline<P, B> {
     pub fn load(
         &mut self,
         xdv: &[u8],
-    ) -> Result<Vec<PageVisual>, PreviewPipelineError<std::convert::Infallible>> {
+    ) -> Result<Vec<Arc<PageVisual>>, PreviewPipelineError<std::convert::Infallible>> {
         self.draw_on_demand();
         self.process_complete(
             &mut CollectingSink::default(),

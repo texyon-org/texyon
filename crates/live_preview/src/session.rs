@@ -647,7 +647,7 @@ impl<P: ResourceProvider + 'static, B: Backend + 'static, H: SessionHost> Previe
                     .belief()
                     .pages()
                     .iter()
-                    .map(|page| &page.visual),
+                    .map(|page| page.visual.as_ref()),
             );
             if !approximated.is_empty() {
                 messages.push(format!(
@@ -671,8 +671,8 @@ impl<P: ResourceProvider + 'static, B: Backend + 'static, H: SessionHost> Previe
                 index: page.page_index,
                 size_bp: page.visual.size_bp,
                 overlay: PageOverlay {
-                    links: page.visual.links,
-                    destinations: page.visual.destinations,
+                    links: page.visual.links.clone(),
+                    destinations: page.visual.destinations.clone(),
                 },
             });
         }

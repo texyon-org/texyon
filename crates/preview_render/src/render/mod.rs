@@ -95,7 +95,7 @@ pub struct Analysis {
     xdv: Arc<[u8]>,
     plans: Vec<Arc<PagePlan>>,
     resources: BTreeMap<ResourceIdentity, Resource>,
-    pages: Vec<PageVisual>,
+    pages: Vec<Arc<PageVisual>>,
     ledger: CoverageLedger,
     reused_pages: usize,
 }
@@ -112,7 +112,7 @@ impl Analysis {
     }
 
     /// Page visual facts in document order.
-    pub fn pages(&self) -> &[PageVisual] {
+    pub fn pages(&self) -> &[Arc<PageVisual>] {
         &self.pages
     }
 
@@ -127,7 +127,7 @@ struct WalkCache {
     xdv: Arc<[u8]>,
     filetype: FileType,
     plans: Vec<Arc<PagePlan>>,
-    pages: Vec<PageVisual>,
+    pages: Vec<Arc<PageVisual>>,
     resumes: Vec<WalkResume>,
     /// Plans of the pages past `plans` from an earlier, longer walk.
     ///
@@ -167,7 +167,7 @@ impl WalkCache {
 pub struct HotRenderer<P> {
     provider: P,
     next_analysis_id: u64,
-    last_completed: Option<(Vec<PageVisual>, CoverageLedger)>,
+    last_completed: Option<(Vec<Arc<PageVisual>>, CoverageLedger)>,
     fonts: FontArtifacts,
     cache: Option<WalkCache>,
 }
@@ -240,13 +240,13 @@ impl<P: ResourceProvider> HotRenderer<P> {
                     page_index,
                 }
             };
-            pages.push(PageVisual {
+            pages.push(Arc::new(PageVisual {
                 fingerprint,
                 size_bp: [plan.width_bp, plan.height_bp],
                 links: plan.links.clone(),
                 destinations: plan.destinations.clone(),
                 unsupported: plan.unsupported.clone(),
-            });
+            }));
             plans.push(Arc::new(plan));
         }
 
@@ -385,7 +385,7 @@ impl<P: ResourceProvider> HotRenderer<P> {
     }
 
     /// Visual and coverage facts from the last transactionally completed render.
-    pub fn last_completed(&self) -> Option<(&[PageVisual], &CoverageLedger)> {
+    pub fn last_completed(&self) -> Option<(&[Arc<PageVisual>], &CoverageLedger)> {
         self.last_completed
             .as_ref()
             .map(|(pages, ledger)| (pages.as_slice(), ledger))
@@ -398,7 +398,7 @@ struct Resumption {
     offset: usize,
     filetype: FileType,
     plans: Vec<Arc<PagePlan>>,
-    pages: Vec<PageVisual>,
+    pages: Vec<Arc<PageVisual>>,
     earlier: Vec<WalkResume>,
 }
 

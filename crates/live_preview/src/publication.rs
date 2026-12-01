@@ -11,7 +11,7 @@ pub struct FramePage {
     /// Zero-based document page index.
     pub page_index: usize,
     /// Renderer-owned page identity and metadata.
-    pub visual: PageVisual,
+    pub visual: Arc<PageVisual>,
     /// Self-contained SVG markup.
     pub svg: Arc<str>,
 }
@@ -76,7 +76,7 @@ pub trait FrameSink {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PageBelief {
     /// Renderer-owned page identity and metadata.
-    pub visual: PageVisual,
+    pub visual: Arc<PageVisual>,
     /// Last successfully published SVG payload.
     pub svg: Arc<str>,
 }
@@ -100,7 +100,7 @@ impl ClientBelief {
         self.source_revision
     }
 
-    pub(crate) fn changed_pages(&self, visuals: &[PageVisual]) -> Vec<usize> {
+    pub(crate) fn changed_pages(&self, visuals: &[Arc<PageVisual>]) -> Vec<usize> {
         visuals
             .iter()
             .enumerate()
@@ -114,7 +114,7 @@ impl ClientBelief {
     fn apply(&mut self, patch: &FramePatch) {
         for page in &patch.changed {
             let belief = PageBelief {
-                visual: page.visual.clone(),
+                visual: Arc::clone(&page.visual),
                 svg: Arc::clone(&page.svg),
             };
             // Pages past the old end are all changed, so they arrive in order.
@@ -196,7 +196,7 @@ impl PreviewPublisher {
         &mut self,
         sink: &mut S,
         header: FrameHeader,
-        visuals: &[PageVisual],
+        visuals: &[Arc<PageVisual>],
         keep_tail: bool,
         rendered: Vec<PageSvg>,
     ) -> Result<FrameId, PublicationError<S::Error>> {
@@ -223,7 +223,7 @@ impl PreviewPublisher {
                 validate_visual::<S::Error>(page_index, visual)?;
                 Ok(FramePage {
                     page_index,
-                    visual: visual.clone(),
+                    visual: Arc::clone(visual),
                     svg: Arc::from(svg),
                 })
             })
@@ -356,14 +356,14 @@ mod tests {
         }
     }
 
-    fn visual(byte: u8) -> PageVisual {
-        PageVisual {
+    fn visual(byte: u8) -> Arc<PageVisual> {
+        Arc::new(PageVisual {
             fingerprint: PageFingerprint::Stable([byte; 32]),
             size_bp: [612.0, 792.0],
             links: Vec::new(),
             destinations: Vec::new(),
             unsupported: BTreeMap::new(),
-        }
+        })
     }
 
     fn header(source_revision: SourceRevision, applied_request_seq: RequestSeq) -> FrameHeader {
