@@ -163,7 +163,6 @@ impl MemState {
     #[inline]
     pub(crate) fn push_lr(&mut self, lr_ptr: &mut MemPtr, code: MathCode) -> Result<(), Abort> {
         let t = NodePtr::<LrNode>::alloc(self)?;
-        self.temp_ptr = t.ptr();
         let node = &mut self[t];
         node.code = code.into();
         node.link = *lr_ptr;
@@ -178,9 +177,7 @@ impl MemState {
 
     #[inline]
     pub(crate) fn pop_lr(&mut self, lr_ptr: &mut MemPtr) {
-        let t = *lr_ptr;
-        self.temp_ptr = t;
-        if let Some(t) = NodePtr::<LrNode>::from_ptr(t) {
+        if let Some(t) = NodePtr::<LrNode>::from_ptr(*lr_ptr) {
             *lr_ptr = t.idx().link(self);
             t.free(self);
         }
@@ -478,7 +475,6 @@ pub(crate) struct MemState {
     /// TeX's `line`, kept here because `get_node` stamps it into new nodes.
     pub line: i32,
     pub cur_synctex_tag: i32,
-    pub temp_ptr: MemPtr,
 }
 
 impl MemState {

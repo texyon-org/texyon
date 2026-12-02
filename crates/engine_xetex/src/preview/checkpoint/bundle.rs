@@ -170,7 +170,6 @@ struct MemBundle {
     free: FreeLists,
     line: i32,
     cur_synctex_tag: i32,
-    temp_ptr: MemPtr,
     glyph_blobs: GlyphBlobArena,
     tokens: TokenStoreMarks,
     glue: GlueStoreMarks,
@@ -186,14 +185,12 @@ impl MemBundle {
             free,
             line,
             cur_synctex_tag,
-            temp_ptr,
         } = src;
         Self {
             words: data.len(),
             free: *free,
             line: *line,
             cur_synctex_tag: *cur_synctex_tag,
-            temp_ptr: *temp_ptr,
             glyph_blobs: glyph_blobs.clone(),
             tokens: tokens.marks(),
             glue: glue.marks(),
@@ -205,7 +202,6 @@ impl MemBundle {
         dst.free = self.free;
         dst.line = self.line;
         dst.cur_synctex_tag = self.cur_synctex_tag;
-        dst.temp_ptr = self.temp_ptr;
         dst.glyph_blobs.restore_from(&self.glyph_blobs);
         dst.tokens.restore_marks(self.tokens);
         dst.glue.restore_marks(self.glue);

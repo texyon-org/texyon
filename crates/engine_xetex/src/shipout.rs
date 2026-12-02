@@ -908,7 +908,6 @@ fn hlist_out(
     lr: &mut LrState,
     this_box: NodePtr<BoxNode>,
 ) -> Result<(), Abort> {
-    st.mem.temp_ptr = this_box.ptr();
     let mut rounding = GlueRounding::new(&st.mem, this_box);
     if st.eqtb.int_par(IntPar::XetexInterwordSpaceShaping) > 1 {
         st.mem
@@ -933,14 +932,13 @@ fn hlist_out(
 
     if lr.dir == Dir::Rtl && st.mem[this_box].lr() != BoxLr::Reversed {
         let save_h = st.shipout.cur_h;
-        st.mem.temp_ptr = p;
         let kern = st.mem.new_kern(Scaled::ZERO)?;
         st.mem[kern].sync.tag = 0;
         prev_p.set(&mut st.mem, kern.ptr());
         st.shipout.cur_h = Scaled::ZERO;
-        let reversed = st
-            .mem
-            .reverse(&mut st.shipout, lr, &mut st.fonts, None, &mut rounding)?;
+        let reversed =
+            st.mem
+                .reverse(&mut st.shipout, lr, &mut st.fonts, p, None, &mut rounding)?;
         let node = &mut st.mem[kern];
         node.link = reversed;
         node.width = -st.shipout.cur_h;
@@ -1088,16 +1086,21 @@ fn reverse_segment(
     rounding: &mut GlueRounding,
 ) -> Result<NodePtr<EdgeNode>, Abort> {
     let save_h = st.shipout.cur_h;
-    st.mem.temp_ptr = st.mem[math].link;
+    let segment = st.mem[math].link;
     math.free(&mut st.mem);
     lr.dir = lr.dir.reversed();
     let edge = st.mem.new_edge(lr.dir, math_width)?;
     prev_p.set(&mut st.mem, edge.ptr());
     st.shipout.cur_h = st.shipout.cur_h - left_edge + math_width;
     let end = st.mem.new_edge(lr.dir.reversed(), Scaled::ZERO)?;
-    let reversed = st
-        .mem
-        .reverse(&mut st.shipout, lr, &mut st.fonts, Some(end), rounding)?;
+    let reversed = st.mem.reverse(
+        &mut st.shipout,
+        lr,
+        &mut st.fonts,
+        segment,
+        Some(end),
+        rounding,
+    )?;
     let node = &mut st.mem[edge];
     node.link = reversed;
     node.edge_dist = st.shipout.cur_h;
@@ -1111,7 +1114,6 @@ fn vlist_out(
     lr: &mut LrState,
     this_box: NodePtr<BoxNode>,
 ) -> Result<(), Abort> {
-    st.mem.temp_ptr = this_box.ptr();
     let mut rounding = GlueRounding::new(&st.mem, this_box);
     let mut p = st.mem[this_box].list_ptr;
     let upwards = st.mem[this_box].upwards();
@@ -1469,18 +1471,18 @@ fn glyph_array(mem: &MemState, word: NodePtr<NativeWordNode>) -> (Scaled, &[Fixe
 }
 
 impl MemState {
-    /// Reverse the hlist starting at `temp_ptr` onto `t` (the segment's closing
+    /// Reverse the hlist starting at `p` onto `t` (the segment's closing
     /// edge, or `None` for a whole list), returning the new head.
     fn reverse(
         &mut self,
         shipout: &mut ShipoutState,
         lr: &mut LrState,
         fonts: &mut FontState,
+        mut p: MemPtr,
         t: Option<NodePtr<EdgeNode>>,
         rounding: &mut GlueRounding,
     ) -> Result<MemPtr, Abort> {
         let mut l = t.map(NodePtr::idx);
-        let mut p = self.temp_ptr;
         let mut m = MIN_HALFWORD;
         let mut n = MIN_HALFWORD;
 
@@ -1528,7 +1530,6 @@ impl MemState {
                     }
                     Ok(AnyNode::Ligature(ligature)) => {
                         self.flush_records::<CharNode>(self[ligature].lig_ptr);
-                        self.temp_ptr = ligature.ptr();
                         let (f, ch) = (self[ligature].font, self[ligature].character);
                         let c = self.new_char(f, ch)?;
                         c.idx().set_link(self, q);

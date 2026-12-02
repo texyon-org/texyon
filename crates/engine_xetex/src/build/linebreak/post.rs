@@ -53,15 +53,15 @@ impl Breaker {
         if texxet {
             let mut q = TEMP_HEAD.link(mem);
             if !lr_ptr.is_none() {
-                let mut temp_ptr = *lr_ptr;
+                let mut entry = *lr_ptr;
                 let mut r = q;
                 loop {
-                    let code = mem.lr_code(temp_ptr).or_confusion("LR")?;
+                    let code = mem.lr_code(entry).or_confusion("LR")?;
                     let s = mem.new_math(Scaled::ZERO, code.as_begin())?;
                     mem[s].link = r;
                     r = s.ptr();
-                    temp_ptr = temp_ptr.and_then(|t| t.link(mem));
-                    if temp_ptr.is_none() {
+                    entry = entry.and_then(|t| t.link(mem));
+                    if entry.is_none() {
                         break;
                     }
                 }

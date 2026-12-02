@@ -85,7 +85,6 @@ fn digest_mem(st: &EngineState) -> u64 {
         i32::try_from(mem.data.len()).unwrap_or(i32::MAX),
         mem.line,
         mem.cur_synctex_tag,
-        mem.temp_ptr.raw(),
     ]);
     h.i32s(
         mem.free

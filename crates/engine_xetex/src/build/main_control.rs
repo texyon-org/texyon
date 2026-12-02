@@ -128,7 +128,6 @@ pub(crate) fn main_control_append_normal_space(st: &mut EngineState) -> Result<(
     } else {
         st.mem.new_param_glue(&st.eqtb, GluePar::SpaceSkip)?
     };
-    st.mem.temp_ptr = glue.ptr();
     st.input.cur_list.tail_append(&mut st.mem, glue);
     Ok(())
 }
