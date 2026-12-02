@@ -145,7 +145,8 @@ class PreviewSession {
       : `$(check) TeXyoN: ${report.pageCount} page${report.pageCount === 1 ? "" : "s"}`);
     this.output.appendLine(
       `[preview] ${report.published ? "frame" : "no frame"}: tex ${report.texMs.toFixed(1)} ms, ` +
-      `render ${report.renderMs.toFixed(1)} ms, ${report.pagesRendered} page(s) drawn`
+      `analyze ${report.analyzeMs.toFixed(1)} ms, render ${report.renderMs.toFixed(1)} ms, ` +
+      `${report.pagesRendered} page(s) drawn`
     );
   }
 
