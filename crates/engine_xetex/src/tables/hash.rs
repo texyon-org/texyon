@@ -1,7 +1,7 @@
 //! Control-sequence hash table lookups.
 
 use crate::base::consts::{BIGGEST_CHAR, PRIM_SIZE, TOO_BIG_CHAR};
-use crate::base::units::{PrimNum, StrNumber};
+use crate::base::units::{FontId, PrimNum, StrNumber};
 use crate::memory::mem_types::ZeroWord;
 use crate::print::errors::{Abort, Capacity};
 use crate::tables::cs::{CsId, CsKind, NameSlot};
@@ -43,6 +43,62 @@ fn hash_mod_rare(h: i32) -> i32 {
 }
 
 impl EqtbState {
+    #[inline]
+    pub(crate) fn hash_next(&self, p: CsId) -> Option<CsId> {
+        p.hash_index()
+            .and_then(|i| self.hash.get(i))
+            .and_then(|h| h.next)
+    }
+
+    #[inline]
+    pub(crate) fn set_hash_next(&mut self, p: CsId, next: CsId) {
+        let Some(index) = p.hash_index() else {
+            return;
+        };
+        self.hash.at_mut(index).next = Some(next);
+    }
+
+    /// The name of control sequence `p`, `text(p)`, none below the first hash bucket.
+    #[inline]
+    pub fn text(&self, p: CsId) -> StrNumber {
+        p.hash_index()
+            .and_then(|i| self.hash.get(i))
+            .map_or(StrNumber::NONE, |h| h.text)
+    }
+
+    #[inline]
+    pub fn set_text(&mut self, p: CsId, s: StrNumber) {
+        let Some(index) = p.hash_index() else {
+            return;
+        };
+        self.hash.at_mut(index).text = s;
+    }
+
+    #[inline]
+    pub fn prim_next(&self, p: PrimNum) -> Option<PrimNum> {
+        self.prim[p.index()].next
+    }
+
+    #[inline]
+    pub fn set_prim_next(&mut self, p: PrimNum, next: Option<PrimNum>) {
+        self.prim.at_mut(p.index()).next = next;
+    }
+
+    #[inline]
+    pub fn prim_text(&self, p: PrimNum) -> Option<StrNumber> {
+        self.prim[p.index()].text
+    }
+
+    #[inline]
+    pub fn set_prim_text(&mut self, p: PrimNum, s: Option<StrNumber>) {
+        self.prim.at_mut(p.index()).text = s;
+    }
+
+    #[inline]
+    pub(crate) fn font_id_text(&self, f: FontId) -> StrNumber {
+        self.text(CsId::font_id(f))
+    }
+
     pub fn id_lookup(&mut self, strings: &mut StringsState, name: &[i32]) -> Result<CsId, Abort> {
         let l = i32::try_from(name.len()).map_err(|_| strings.pool_overflow())?;
         let mut h: i32 = 0;

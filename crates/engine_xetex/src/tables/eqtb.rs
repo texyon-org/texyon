@@ -9,7 +9,7 @@ use crate::base::command::Command;
 use crate::base::consts::{LEVEL_ONE, LEVEL_ZERO, NULL_FONT, NUMBER_USVS};
 use crate::base::params::{DimenPar, GluePar, IntPar, TokPar};
 use crate::base::token::TokenList;
-use crate::base::units::{FontId, PrimNum, Scaled, StrNumber};
+use crate::base::units::{FontId, PrimNum, Scaled};
 use crate::memory::glue_store::GlueSpecId;
 use crate::memory::mem::{MemState, ZERO_GLUE};
 use crate::memory::mem_types::zeroed_vec;
@@ -239,62 +239,6 @@ impl EqtbState {
     #[inline]
     pub(crate) fn set_meaning(&mut self, cs: CsId, m: Command, level: u16) {
         self.meanings.set(cs, m, level);
-    }
-
-    #[inline]
-    pub(crate) fn hash_next(&self, p: CsId) -> Option<CsId> {
-        p.hash_index()
-            .and_then(|i| self.hash.get(i))
-            .and_then(|h| h.next)
-    }
-
-    #[inline]
-    pub(crate) fn set_hash_next(&mut self, p: CsId, next: CsId) {
-        let Some(index) = p.hash_index() else {
-            return;
-        };
-        self.hash.at_mut(index).next = Some(next);
-    }
-
-    /// The name of control sequence `p`, `text(p)`, none below the first hash bucket.
-    #[inline]
-    pub fn text(&self, p: CsId) -> StrNumber {
-        p.hash_index()
-            .and_then(|i| self.hash.get(i))
-            .map_or(StrNumber::NONE, |h| h.text)
-    }
-
-    #[inline]
-    pub fn set_text(&mut self, p: CsId, s: StrNumber) {
-        let Some(index) = p.hash_index() else {
-            return;
-        };
-        self.hash.at_mut(index).text = s;
-    }
-
-    #[inline]
-    pub fn prim_next(&self, p: PrimNum) -> Option<PrimNum> {
-        self.prim[p.index()].next
-    }
-
-    #[inline]
-    pub fn set_prim_next(&mut self, p: PrimNum, next: Option<PrimNum>) {
-        self.prim.at_mut(p.index()).next = next;
-    }
-
-    #[inline]
-    pub fn prim_text(&self, p: PrimNum) -> Option<StrNumber> {
-        self.prim[p.index()].text
-    }
-
-    #[inline]
-    pub fn set_prim_text(&mut self, p: PrimNum, s: Option<StrNumber>) {
-        self.prim.at_mut(p.index()).text = s;
-    }
-
-    #[inline]
-    pub(crate) fn font_id_text(&self, f: FontId) -> StrNumber {
-        self.text(CsId::font_id(f))
     }
 
     #[inline]
