@@ -4,7 +4,8 @@ use super::BoxContext;
 use super::boxes::scan_box;
 use crate::base::cmd::Cmd;
 use crate::base::codes::{
-    AuxCode, BoxDimenCode, FontIntCode, PageDimenCode, PageIntCode, ShorthandDefCode, ValueLevel,
+    AuxCode, BoxDimenCode, FontIntCode, PageDimenCode, PageIntCode, PrefixCode, ShorthandDefCode,
+    ValueLevel,
 };
 use crate::base::command::{Command, RelaxCode, Usv};
 use crate::base::consts::{ACTIVE_MATH_CHAR, BIGGEST_USV, MAX_HALFWORD, NULL_FONT, TEX_INFINITY};
@@ -152,7 +153,7 @@ fn trap_zero_glue(st: &mut EngineState, spec: GlueSpecId) -> GlueSpecId {
     }
 }
 
-fn new_font(st: &mut EngineState, a: i16) -> Result<(), Abort> {
+fn new_font(st: &mut EngineState, global: bool) -> Result<(), Abort> {
     if st.strings.job_name == StrNumber::NONE {
         open_log_file(st)?;
     }
@@ -174,7 +175,6 @@ fn new_font(st: &mut EngineState, a: i16) -> Result<(), Abort> {
         _ => st.eqtb.text(u),
     };
 
-    let global = a >= 4;
     eqtb::define(st, global, u, Command::SetFont(NULL_FONT))?;
     scan_optional_equals(st)?;
     let scanned = scan_file_name(st)?;
@@ -257,7 +257,7 @@ fn new_font(st: &mut EngineState, a: i16) -> Result<(), Abort> {
     Ok(())
 }
 
-fn do_register_command(st: &mut EngineState, a: i16) -> Result<(), Abort> {
+fn do_register_command(st: &mut EngineState, global: bool) -> Result<(), Abort> {
     let op = st.scanner.cur;
     let q = op.cmd();
     let (l, p) = 'found: {
@@ -410,7 +410,6 @@ fn do_register_command(st: &mut EngineState, a: i16) -> Result<(), Abort> {
         );
     }
 
-    let global = a >= 4;
     match value {
         RegisterValue::Word(v) => match l {
             RegisterLoc::Int(l) => eqtb::define(st, global, l, v)?,
@@ -474,12 +473,29 @@ fn define_toks(
     }
 }
 
-pub(super) fn prefixed_command(st: &mut EngineState) -> Result<(), Abort> {
-    let mut a: i32 = 0;
-    while let Command::Prefix(code) = st.scanner.cur {
-        if (a / code.raw()) & 1 == 0 {
-            a += code.raw();
+#[derive(Default)]
+struct Prefixes {
+    long: bool,
+    outer: bool,
+    global: bool,
+    protected: bool,
+}
+
+impl Prefixes {
+    fn add(&mut self, code: PrefixCode) {
+        match code {
+            PrefixCode::Long => self.long = true,
+            PrefixCode::Outer => self.outer = true,
+            PrefixCode::Global => self.global = true,
+            PrefixCode::Protected => self.protected = true,
         }
+    }
+}
+
+pub(super) fn prefixed_command(st: &mut EngineState) -> Result<(), Abort> {
+    let mut prefixes = Prefixes::default();
+    while let Command::Prefix(code) = st.scanner.cur {
+        prefixes.add(code);
         get_x_non_blank_non_relax(st)?;
         if !st.scanner.cur.cmd().is_prefixed() {
             return back_error(
@@ -493,11 +509,13 @@ pub(super) fn prefixed_command(st: &mut EngineState) -> Result<(), Abort> {
         }
     }
 
-    let protected = a >= 8;
-    if protected {
-        a -= 8;
-    }
-    if st.scanner.cur.cmd() != Cmd::Def && (a % 4 != 0 || protected) {
+    let Prefixes {
+        long,
+        outer,
+        mut global,
+        protected,
+    } = prefixes;
+    if st.scanner.cur.cmd() != Cmd::Def && (long || outer || protected) {
         error(
             st,
             (
@@ -515,17 +533,18 @@ pub(super) fn prefixed_command(st: &mut EngineState) -> Result<(), Abort> {
         )?;
     }
     let global_defs = st.eqtb.int_par(IntPar::GlobalDefs);
-    if global_defs < 0 && a >= 4 {
-        a -= 4;
-    } else if global_defs > 0 && a < 4 {
-        a += 4;
+    if global_defs != 0 {
+        global = global_defs > 0;
     }
 
     match st.scanner.cur {
-        Command::SetFont(f) => eqtb::define(st, a >= 4, FontLoc::CUR, f)?,
-        Command::Def { global, expand } => {
-            if global && a < 4 && st.eqtb.int_par(IntPar::GlobalDefs) >= 0 {
-                a += 4;
+        Command::SetFont(f) => eqtb::define(st, global, FontLoc::CUR, f)?,
+        Command::Def {
+            global: gdef,
+            expand,
+        } => {
+            if gdef && global_defs >= 0 {
+                global = true;
             }
             let p = get_r_token(st)?;
             scan_toks(st, true, expand)?;
@@ -534,8 +553,8 @@ pub(super) fn prefixed_command(st: &mut EngineState) -> Result<(), Abort> {
                     .tokens
                     .prepend(st.scanner.def_ref, Token::PROTECTED)?;
             }
-            let m = Command::call(st.scanner.def_ref, a % 2 == 1, a % 4 >= 2);
-            eqtb::define(st, a >= 4, p, m)?;
+            let m = Command::call(st.scanner.def_ref, long, outer);
+            eqtb::define(st, global, p, m)?;
         }
         Command::Let { future } => {
             let p = get_r_token(st)?;
@@ -564,7 +583,7 @@ pub(super) fn prefixed_command(st: &mut EngineState) -> Result<(), Abort> {
             if let Some(body) = m.macro_body() {
                 st.mem.tokens.add_ref(body);
             }
-            eqtb::define(st, a >= 4, p, m)?;
+            eqtb::define(st, global, p, m)?;
         }
         Command::ShorthandDef(code) => {
             if code == ShorthandDefCode::CharSub {
@@ -574,7 +593,7 @@ pub(super) fn prefixed_command(st: &mut EngineState) -> Result<(), Abort> {
                     &["This should never happen in Tectonic, where MLTeX has been excised."],
                 )?;
             } else {
-                shorthand_def(st, a >= 4, code)?;
+                shorthand_def(st, global, code)?;
             }
         }
         Command::ReadToCs { line } => {
@@ -591,18 +610,18 @@ pub(super) fn prefixed_command(st: &mut EngineState) -> Result<(), Abort> {
             }
             let p = get_r_token(st)?;
             let list = read_toks(st, n, p, line)?;
-            eqtb::define(st, a >= 4, p, Command::Call(list))?;
+            eqtb::define(st, global, p, Command::Call(list))?;
         }
-        cmd @ (Command::ToksRegister | Command::AssignToks(_)) => assign_toks(st, a >= 4, cmd)?,
+        cmd @ (Command::ToksRegister | Command::AssignToks(_)) => assign_toks(st, global, cmd)?,
         Command::AssignInt(p) => {
             scan_optional_equals(st)?;
             let n = scan_int(st)?;
-            eqtb::define(st, a >= 4, p, n)?;
+            eqtb::define(st, global, p, n)?;
         }
         Command::AssignDimen(p) => {
             scan_optional_equals(st)?;
             let d = scan_dimen(st, false)?;
-            eqtb::define(st, a >= 4, p, d)?;
+            eqtb::define(st, global, p, d)?;
         }
         cmd @ (Command::AssignGlue(p) | Command::AssignMuGlue(p)) => {
             let level = if let Command::AssignMuGlue(_) = cmd {
@@ -613,25 +632,25 @@ pub(super) fn prefixed_command(st: &mut EngineState) -> Result<(), Abort> {
             scan_optional_equals(st)?;
             let g = scan_glue(st, level)?;
             let g = trap_zero_glue(st, g);
-            eqtb::define(st, a >= 4, p, g)?;
+            eqtb::define(st, global, p, g)?;
         }
-        Command::XetexDefCode(base) => xetex_def_code(st, a >= 4, base)?,
-        Command::DefCode(base) => def_code(st, a >= 4, base)?,
+        Command::XetexDefCode(base) => xetex_def_code(st, global, base)?,
+        Command::DefCode(base) => def_code(st, global, base)?,
         Command::DefFamily(base) => {
             let fam = scan_math_fam_int(st)?;
             let p = base.family(u8::try_from(fam).or_confusion("family")?);
             scan_optional_equals(st)?;
             let f = scan_font_ident(st)?;
-            eqtb::define(st, a >= 4, p, f)?;
+            eqtb::define(st, global, p, f)?;
         }
         Command::Register(_) | Command::Advance | Command::Multiply | Command::Divide => {
-            do_register_command(st, a as i16)?
+            do_register_command(st, global)?
         }
         Command::SetBox => {
             let n = scan_register_num(st)?;
             let context = BoxContext::SetBox {
                 register: n,
-                global: a >= 4,
+                global,
             };
             scan_optional_equals(st)?;
             if st.scanner.set_box_allowed {
@@ -652,7 +671,7 @@ pub(super) fn prefixed_command(st: &mut EngineState) -> Result<(), Abort> {
         Command::SetPageDimen(code) => alter_page_so_far(st, code)?,
         Command::SetPageInt(code) => alter_integer(st, code)?,
         Command::SetBoxDimen(code) => alter_box_dimen(st, code)?,
-        Command::SetShape(loc) => set_shape(st, a >= 4, loc)?,
+        Command::SetShape(loc) => set_shape(st, global, loc)?,
         Command::HyphData { patterns } => {
             if !patterns {
                 new_hyph_exceptions(st)?;
@@ -705,7 +724,7 @@ pub(super) fn prefixed_command(st: &mut EngineState) -> Result<(), Abort> {
                 st.fonts.cp_codes.set(f, side, p as u32, v);
             }
         }
-        Command::DefFont => new_font(st, a as i16)?,
+        Command::DefFont => new_font(st, global)?,
         Command::SetInteraction(mode) => new_interaction(st, mode),
         _ => return Err(Abort::Confusion("prefix")),
     }
