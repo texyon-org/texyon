@@ -1,15 +1,12 @@
 //! Shaping and measuring native word and glyph nodes.
 
-use std::ffi::c_int;
 use std::rc::Rc;
 
 use texyon_xetex_layout::{FloatPoint, GlyphBBox};
 
 use super::{FONT_FLAGS_COLORED, FONT_FLAGS_VERTICAL, d2fix, fix2d};
 use crate::base::units::{FontId, Scaled, StrNumber};
-use crate::ffi::teckit_icu::{
-    Bidi, FontMappingHandle, K_STATUS_NO_ERROR, K_STATUS_OUTPUT_BUFFER_FULL, UBIDI_MIXED, UBIDI_RTL,
-};
+use crate::ffi::teckit_icu::{Bidi, UBIDI_MIXED, UBIDI_RTL};
 use crate::fonts::{FontEngineHandle, FontState, OTGR_FONT_FLAG, Side};
 use crate::memory::glyph_arena::{FixedPoint, GlyphBlob};
 use crate::memory::mem::MemState;
@@ -431,27 +428,6 @@ impl FontState {
         }
 
         Ok(def)
-    }
-
-    pub fn apply_mapping(&mut self, cnv: &FontMappingHandle, text: &[u16]) -> c_int {
-        let txt_bytes = text.len() as u32 * 2;
-
-        let mut needed = (txt_bytes + 32) as usize;
-        if self.mapped_text.len() < needed / 2 {
-            self.mapped_text.resize(needed / 2, 0);
-        }
-
-        loop {
-            let (status, out_used) = cnv.convert_units(text, &mut self.mapped_text);
-            match status {
-                K_STATUS_NO_ERROR => return (out_used / 2) as c_int,
-                K_STATUS_OUTPUT_BUFFER_FULL => {
-                    needed += (txt_bytes + 32) as usize;
-                    self.mapped_text.resize(needed / 2, 0);
-                }
-                _ => return 0,
-            }
-        }
     }
 
     /// Re-shape native word `w` at its natural width, then spread the difference

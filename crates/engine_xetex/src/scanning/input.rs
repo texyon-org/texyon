@@ -572,6 +572,3 @@ impl InputClusterState {
         (self.max_buf_stack.max(self.last).max(self.first) + 1).index()
     }
 }
-
-/// Cap on one run of native-font text, which upstream grows until memory runs out.
-pub(crate) const NATIVE_TEXT_MAX: i32 = 1 << 20;

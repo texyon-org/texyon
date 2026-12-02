@@ -3,7 +3,7 @@
 use crate::base::random::Random;
 use crate::build::extension::SourceSpecials;
 use crate::build::hyphenation::HyphState;
-use crate::build::main_control::InterCharState;
+use crate::build::main_control::{InterCharState, NativeBuffers};
 use crate::files::engine_io::EngineIo;
 use crate::fonts::FontState;
 use crate::memory::mem::MemState;
@@ -35,6 +35,8 @@ pub(crate) struct EngineState<'h> {
     pub src_specials: SourceSpecials,
     pub synctex: SynctexCtxt,
     pub interchar: InterCharState,
+    /// Not checkpointed: dead between runs of the main loop.
+    pub native_buffers: NativeBuffers,
     /// Not checkpointed: a restore keeps the operation's list.
     pub diagnostics: DiagnosticsState,
     pub io: EngineIo<'h>,
@@ -59,6 +61,7 @@ impl<'h> EngineState<'h> {
             src_specials: SourceSpecials::default(),
             synctex: SynctexCtxt::default(),
             interchar: InterCharState::default(),
+            native_buffers: NativeBuffers::default(),
             diagnostics: DiagnosticsState::default(),
             io,
         }

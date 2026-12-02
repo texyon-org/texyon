@@ -63,7 +63,7 @@ impl MemState {
         start: usize,
         len: usize,
     ) -> Result<NodePtr<NativeWordNode>, Abort> {
-        let q = self.new_native_word_node(eqtb, f, len as i32)?;
+        let q = self.new_native_word_node(eqtb, f, len)?;
         self[q].subtype = self[src].subtype;
         self.copy_native_text(q, src, start, len)?;
         self.set_native_metrics(eqtb, fonts, q)?;

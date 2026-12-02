@@ -9,9 +9,7 @@ use crate::print::{begin_diagnostic, end_diagnostic, print, print_int, print_nl}
 use crate::state::EngineState;
 
 fn append_native_word(st: &mut EngineState, f: FontId, text: &[u16]) -> Result<(), Abort> {
-    let w = st
-        .mem
-        .new_native_word_node(&st.eqtb, f, text.len() as i32)?;
+    let w = st.mem.new_native_word_node(&st.eqtb, f, text.len())?;
     st.input.cur_list.tail_append(&mut st.mem, w);
     if !text.is_empty() {
         st.mem.entries_mut(w).copy_from_slice(text);
@@ -71,14 +69,11 @@ fn open_linebreak_iterator(
 pub(crate) fn do_locale_linebreaks(
     st: &mut EngineState,
     main_f: FontId,
-    s: i32,
-    len: i32,
+    text: &[u16],
 ) -> Result<(), Abort> {
-    let text = st.scanner.native_text[s as usize..(s + len) as usize].to_vec();
-
     let locale = StrNumber::from_raw(st.eqtb.int_par(IntPar::XetexLinebreakLocale));
-    if locale == StrNumber::NONE || len == 1 {
-        return append_native_word(st, main_f, &text);
+    if locale == StrNumber::NONE || text.len() == 1 {
+        return append_native_word(st, main_f, text);
     }
 
     let use_skip = st.eqtb.glue_par(GluePar::XetexLinebreakSkip) != ZERO_GLUE;
@@ -90,7 +85,7 @@ pub(crate) fn do_locale_linebreaks(
     let graphite = engine
         .as_deref()
         .filter(|_| locale_name == b"G")
-        .and_then(|engine| engine.graphite_breaks(&text));
+        .and_then(|engine| engine.graphite_breaks(text));
     let mut iter = None;
     let mut breaks = match graphite {
         Some(graphite) => match st.fonts.brk_iter.take() {
@@ -99,7 +94,7 @@ pub(crate) fn do_locale_linebreaks(
         },
         None => {
             let fresh = open_linebreak_iterator(st, locale, &locale_name)?;
-            TextBreaks::Icu(iter.insert(fresh).breaks(&text))
+            TextBreaks::Icu(iter.insert(fresh).breaks(text))
         }
     };
 

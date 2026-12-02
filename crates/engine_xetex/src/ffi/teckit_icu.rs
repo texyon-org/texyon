@@ -163,8 +163,30 @@ fn utf16_bytes_mut(units: &mut [u16]) -> &mut [u8] {
 }
 
 impl FontMappingHandle {
-    pub(crate) fn convert_units(&self, input: &[u16], output: &mut [u16]) -> (c_long, u32) {
+    fn convert_units(&self, input: &[u16], output: &mut [u16]) -> (c_long, u32) {
         self.convert(utf16_bytes(input), utf16_bytes_mut(output))
+    }
+
+    /// Maps `input` into `out`, which is left empty when the mapping fails.
+    pub(crate) fn map_units(&self, input: &[u16], out: &mut Vec<u16>) {
+        let step = input.len() + 16;
+        let mut room = step;
+        loop {
+            out.clear();
+            out.resize(room, 0);
+            let (status, used) = self.convert_units(input, out);
+            match status {
+                K_STATUS_NO_ERROR => {
+                    out.truncate(usize::try_from(used / 2).unwrap_or(room));
+                    return;
+                }
+                K_STATUS_OUTPUT_BUFFER_FULL => room += step,
+                _ => {
+                    out.clear();
+                    return;
+                }
+            }
+        }
     }
 }
 

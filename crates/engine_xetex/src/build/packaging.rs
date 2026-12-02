@@ -248,12 +248,12 @@ impl MemState {
             return Ok((q, w));
         }
 
-        let mut total_chars: i32 = 0;
+        let mut total_chars = 0;
         let mut s = Some(p);
         while s != pp {
             let here = s.or_confusion("native word")?;
             if let Some(sw) = self.as_native_word(s) {
-                total_chars += i32::from(self[sw].length);
+                total_chars += usize::from(self[sw].length);
             }
             s = here.link(self);
         }

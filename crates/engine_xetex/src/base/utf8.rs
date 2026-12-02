@@ -40,6 +40,22 @@ pub(crate) fn next_utf8_char(s: &mut &[u8]) -> u32 {
     rval - OFFSETS_FROM_UTF8[extra_bytes]
 }
 
+/// The characters of UTF-16 `units` as XeTeX reads them: a high surrogate takes
+/// whatever unit follows, 0 past the end.
+pub(crate) fn utf16_chars(units: &[u16]) -> impl Iterator<Item = i32> + '_ {
+    let mut i = 0;
+    std::iter::from_fn(move || {
+        let c = i32::from(*units.get(i)?);
+        i += 1;
+        if !(0xD800..0xDC00).contains(&c) {
+            return Some(c);
+        }
+        let low = units.get(i).map_or(0, |&u| i32::from(u));
+        i += 1;
+        Some(0x10000 + (c - 0xD800) * 1024 + low - 0xDC00)
+    })
+}
+
 pub(crate) fn utf16_units(c: u32) -> ([u16; 2], usize) {
     if c > 0xFFFF {
         let c = c - 0x10000;

@@ -11,9 +11,9 @@ use crate::base::units::{FontId, MemPtr, NodeType, Scaled};
 use crate::build::main_control::{BoxContext, SavedAlign, push_math};
 use crate::build::packaging::{CurMarks, MarkClasses, PackSpec};
 use crate::memory::node::{BoxNode, MathSlot, NodePtr, RuleDimen, RuleNode, Stored};
-use crate::print::errors::{Abort, Capacity, OrConfusion, back_error, error, ins_error};
+use crate::print::errors::{Abort, OrConfusion, back_error, error, ins_error};
 use crate::scanning::cond_stack::CondStack;
-use crate::scanning::input::{NATIVE_TEXT_MAX, TokenType, back_input, begin_token_list};
+use crate::scanning::input::{TokenType, back_input, begin_token_list};
 use crate::state::EngineState;
 use crate::tables::cs::{CsId, Frozen};
 use crate::tables::eqtb::{EqtbState, Register};
@@ -397,30 +397,4 @@ pub(crate) struct ScannerState {
     pub after_token: Token,
     pub cur_f: FontId,
     pub set_box_allowed: bool,
-    pub native_text: Vec<u16>,
-    pub native_text_size: i32,
-    pub native_len: i32,
-}
-
-impl ScannerState {
-    #[inline(always)]
-    pub(crate) fn reserve_native_text(&mut self, extra: i32) -> Result<(), Abort> {
-        if extra >= NATIVE_TEXT_MAX - self.native_len {
-            return Err(Abort::Overflow {
-                capacity: Capacity::NativeTextSize,
-                n: NATIVE_TEXT_MAX,
-            });
-        }
-        while self.native_text_size <= self.native_len + extra {
-            self.native_text_size += 128;
-            self.native_text.resize(self.native_text_size as usize, 0);
-        }
-        Ok(())
-    }
-
-    #[inline(always)]
-    pub(crate) fn push_native_text(&mut self, c: u16) {
-        self.native_text[self.native_len as usize] = c;
-        self.native_len += 1;
-    }
 }

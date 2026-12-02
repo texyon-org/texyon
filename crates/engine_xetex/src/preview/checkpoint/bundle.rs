@@ -66,7 +66,6 @@ pub(crate) struct EngineBundle {
     shipout: ShipoutState,
     dvi: DviWriter,
     scanner: ScannerState,
-    native_text: Vec<u16>,
     src_specials: SourceSpecials,
     synctex: SynctexCtxt,
     interchar: InterCharState,
@@ -88,16 +87,13 @@ impl EngineBundle {
         // Page facts belong to the operation, not to replayable state.
         let mut shipout = st.shipout.clone();
         let dvi = take(&mut shipout.dvi).into_checkpoint();
-        let mut scanner = st.scanner.clone();
-        let native_text = take(&mut scanner.native_text);
         Self {
             config: st.config,
             errors: st.errors.clone(),
             random: st.random.clone(),
             shipout,
             dvi,
-            scanner,
-            native_text,
+            scanner: st.scanner.clone(),
             src_specials: st.src_specials.clone(),
             synctex: st.synctex.clone(),
             interchar: st.interchar.clone(),
@@ -122,12 +118,7 @@ impl EngineBundle {
         dvi.restore(&self.dvi);
         st.shipout.dvi = dvi;
 
-        let native_text = take(&mut st.scanner.native_text);
-        st.scanner = ScannerState {
-            native_text,
-            ..self.scanner.clone()
-        };
-        st.scanner.native_text.clone_from(&self.native_text);
+        st.scanner.clone_from(&self.scanner);
 
         st.src_specials.clone_from(&self.src_specials);
         st.synctex.clone_from(&self.synctex);
@@ -143,7 +134,6 @@ impl EngineBundle {
 
     pub(crate) fn allocated_bytes(&self) -> usize {
         self.dvi.buffer_capacity()
-            + vec_bytes(&self.native_text)
             + self
                 .synctex
                 .preview_index
@@ -573,7 +563,6 @@ struct FontBundle {
     metrics: Vec<FontMetrics>,
     params: Vec<FontParams>,
     mappings: Vec<Option<Arc<FontMappingHandle>>>,
-    mapped_text: Vec<u16>,
     cp_codes: ProtrusionCodes,
 }
 
@@ -611,7 +600,6 @@ impl FontBundle {
             skew_char: _,
             metrics,
             params,
-            mapped_text,
             cp_codes,
             glyph_bboxes: _,
         } = src;
@@ -632,7 +620,6 @@ impl FontBundle {
             metrics: live_prefix(metrics.as_slice(), count),
             params: live_prefix(params.as_slice(), count),
             mappings: live_prefix(font_mapping.as_slice(), count),
-            mapped_text: mapped_text.clone(),
             cp_codes: cp_codes.clone(),
         }
     }
@@ -668,7 +655,6 @@ impl FontBundle {
         dst.fmem_ptr = self.fmem_ptr;
         dst.font_ptr = self.font_ptr;
         self.arrays.restore(dst);
-        dst.mapped_text.clone_from(&self.mapped_text);
         dst.cp_codes.clone_from(&self.cp_codes);
         // Font slots past the restored `font_ptr` may be reloaded with other fonts.
         dst.glyph_bboxes
@@ -682,7 +668,6 @@ impl FontBundle {
             + vec_bytes(&self.metrics)
             + vec_bytes(&self.params)
             + vec_bytes(&self.mappings)
-            + vec_bytes(&self.mapped_text)
     }
 }
 
@@ -874,7 +859,6 @@ mod tests {
         let mut st = state();
         let base = StringWatermark::capture(&st);
         st.scanner.logical_clock = 7;
-        st.scanner.native_text = vec![1, 2, 3];
         st.shipout.total_pages = 2;
         st.shipout.dvi.init();
         for c in [4, 5, 6] {
@@ -895,10 +879,8 @@ mod tests {
         });
         let bundle = EngineBundle::capture(&st, base, None);
 
-        let scanner_ptr = st.scanner.native_text.as_ptr();
         let dvi_ptr = st.shipout.dvi.digest_view().1.as_ptr();
         st.scanner.logical_clock = 70;
-        st.scanner.native_text[0] = 70;
         st.shipout.total_pages = 20;
         st.shipout.dvi.set_char(40).unwrap();
         st.shipout.dvi.manifest.begin_operation();
@@ -914,8 +896,6 @@ mod tests {
 
         bundle.restore(&mut st);
         assert_eq!(st.scanner.logical_clock, 7);
-        assert_eq!(st.scanner.native_text, [1, 2, 3]);
-        assert_eq!(st.scanner.native_text.as_ptr(), scanner_ptr);
         assert_eq!(st.shipout.total_pages, 2);
         let (position, buf) = st.shipout.dvi.digest_view();
         assert_eq!(position, [3, 0, 0]);

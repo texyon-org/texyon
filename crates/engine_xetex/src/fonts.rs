@@ -2,6 +2,7 @@
 //! character nodes and the TFM `char_info` accessors.
 
 use std::collections::BTreeMap;
+use std::mem;
 use std::rc::Rc;
 
 use crate::base::consts::{EMPTY_STRING, NULL_FONT, TOO_BIG_CHAR};
@@ -73,7 +74,7 @@ use std::sync::Arc;
 
 use crate::base::codes::code_enum;
 use crate::base::scaled_math::{Divided, xn_over_d};
-use crate::base::utf8::utf16_units;
+use crate::base::utf8::{utf16_chars, utf16_units};
 pub(crate) use crate::fonts::tfm::{
     CharInfo, CharTag, ExtRecipe, LigKernAction, LigKernIdx, LigKernStep, LigOp,
 };
@@ -215,19 +216,13 @@ impl FontState {
     }
 }
 
-enum NativeCharSrc {
-    Mapped(i32),
-    Single(u32),
-}
-
 impl MemState {
     fn new_native_word(
         &mut self,
         f: FontId,
-        n: i32,
+        length: usize,
         subtype: WhatsitSubtype,
     ) -> Result<NodePtr<NativeWordNode>, Abort> {
-        let length = usize::try_from(n).or_confusion("native word length")?;
         let w = self.alloc_array::<NativeWordNode>(length)?;
         let word = &mut self[w];
         word.subtype = subtype.into();
@@ -240,45 +235,44 @@ impl MemState {
         &mut self,
         eqtb: &EqtbState,
         f: FontId,
-        n: i32,
+        length: usize,
     ) -> Result<NodePtr<NativeWordNode>, Abort> {
         let subtype = if eqtb.int_par(IntPar::XetexGenerateActualText) > 0 {
             WhatsitSubtype::NativeWordAt
         } else {
             WhatsitSubtype::NativeWord
         };
-        self.new_native_word(f, n, subtype)
-    }
-
-    fn build_native_character(
-        &mut self,
-        eqtb: &EqtbState,
-        fonts: &FontState,
-        f: FontId,
-        src: NativeCharSrc,
-    ) -> Result<NodePtr<NativeWordNode>, Abort> {
-        match src {
-            NativeCharSrc::Mapped(len) => {
-                let w = self.new_native_word_node(eqtb, f, len)?;
-                self.entries_mut(w)
-                    .copy_from_slice(&fonts.mapped_text[..len as usize]);
-                Ok(w)
-            }
-            NativeCharSrc::Single(c) => {
-                let (units, n) = utf16_units(c);
-                let w = self.new_native_word(f, n as i32, WhatsitSubtype::NativeWord)?;
-                self.entries_mut(w).copy_from_slice(&units[..n]);
-                Ok(w)
-            }
-        }
+        self.new_native_word(f, length, subtype)
     }
 }
 
-fn check_native_char(st: &mut EngineState, f: FontId, c: i32) -> Result<(), Abort> {
+pub(crate) fn check_native_char(st: &mut EngineState, f: FontId, c: i32) -> Result<(), Abort> {
     if st.fonts.map_char_to_glyph(f, c)? == 0 {
         char_warning(st, f, c)?;
     }
     Ok(())
+}
+
+fn new_mapped_character(
+    st: &mut EngineState,
+    f: FontId,
+    c: u32,
+    map: &FontMappingHandle,
+    mapped: &mut Vec<u16>,
+) -> Result<NodePtr<NativeWordNode>, Abort> {
+    let (units, n) = utf16_units(c);
+    if st.strings.pool_ptr + n as i32 > st.strings.pool_size {
+        return Err(st.strings.pool_overflow());
+    }
+    st.strings.append_units(&units[..n]);
+    map.map_units(st.strings.cur_string(), mapped);
+    st.strings.discard_cur_string();
+    for c in utf16_chars(mapped) {
+        check_native_char(st, f, c)?;
+    }
+    let w = st.mem.new_native_word_node(&st.eqtb, f, mapped.len())?;
+    st.mem.entries_mut(w).copy_from_slice(mapped);
+    Ok(w)
 }
 
 pub(crate) fn new_native_character(
@@ -286,37 +280,20 @@ pub(crate) fn new_native_character(
     f: FontId,
     c: u32,
 ) -> Result<NodePtr<NativeWordNode>, Abort> {
-    let src = if let Some(map) = st.fonts.font_mapping[f].clone() {
-        let (units, n) = utf16_units(c);
-        if st.strings.pool_ptr + n as i32 > st.strings.pool_size {
-            return Err(st.strings.pool_overflow());
-        }
-        st.strings.append_units(&units[..n]);
-        let len = st.fonts.apply_mapping(&map, st.strings.cur_string());
-        st.strings.discard_cur_string();
-
-        let mut i = 0;
-        while i < len {
-            let mapped = st.fonts.mapped_text[i as usize];
-            if (0xD800..0xDC00).contains(&mapped) {
-                let low = u32::from(st.fonts.mapped_text[(i + 1) as usize]);
-                let c = (u32::from(mapped) - 0xD800) * 1024 + low + 9216;
-                check_native_char(st, f, c as i32)?;
-                i += 2;
-            } else {
-                check_native_char(st, f, i32::from(mapped))?;
-                i += 1;
-            }
-        }
-        NativeCharSrc::Mapped(len)
+    let w = if let Some(map) = st.fonts.font_mapping[f].clone() {
+        let mut mapped = mem::take(&mut st.native_buffers.mapped);
+        let w = new_mapped_character(st, f, c, &map, &mut mapped);
+        st.native_buffers.mapped = mapped;
+        w?
     } else {
         if st.eqtb.int_par(IntPar::TracingLostChars) > 0 {
             check_native_char(st, f, c as i32)?;
         }
-        NativeCharSrc::Single(c)
+        let (units, n) = utf16_units(c);
+        let w = st.mem.new_native_word(f, n, WhatsitSubtype::NativeWord)?;
+        st.mem.entries_mut(w).copy_from_slice(&units[..n]);
+        w
     };
-
-    let w = st.mem.build_native_character(&st.eqtb, &st.fonts, f, src)?;
     let use_glyph_metrics = st.eqtb.int_par(IntPar::XetexUseGlyphMetrics) > 0;
     st.fonts
         .measure_native_node(&mut st.mem, w, use_glyph_metrics)?;
@@ -728,7 +705,6 @@ pub(crate) struct FontState {
     pub skew_char: PerFont<i32>,
     pub metrics: PerFont<FontMetrics>,
     pub params: PerFont<FontParams>,
-    pub mapped_text: Vec<u16>,
     pub cp_codes: ProtrusionCodes,
     /// Glyph bounds in TeX points, valid for the fonts through `font_ptr`.
     pub glyph_bboxes: RefCell<BTreeMap<(FontId, u16), texyon_xetex_layout::GlyphBBox>>,
@@ -768,7 +744,6 @@ impl Default for FontState {
             skew_char: PerFont::default(),
             metrics: PerFont::default(),
             params: PerFont::default(),
-            mapped_text: Vec::new(),
             cp_codes: ProtrusionCodes::default(),
             glyph_bboxes: RefCell::default(),
         }

@@ -8,10 +8,12 @@ use crate::base::mode::Mode;
 use crate::base::params::IntPar;
 use crate::base::token::{Token, TokenList};
 use crate::base::units::{FontId, MemIdx, MemPtr};
+use crate::base::utf8::utf16_chars;
 use crate::build::extension::append_src_special;
 use crate::build::linebreak::do_locale_linebreaks;
 use crate::fonts::{
     CharInfo, CharTag, LigChar, LigKernAction, LigKernIdx, LigKernStep, LigOp, SPACE_CODE,
+    check_native_char,
 };
 use crate::memory::mem::MemState;
 use crate::memory::node::{
@@ -23,6 +25,8 @@ use crate::scanning::input::{TOKEN_LIST, TokenType, back_input, begin_token_list
 use crate::scanning::scan::{get_next, scan_char_num, scan_usv_num, x_token};
 use crate::state::EngineState;
 use crate::tables::eqtb::{EqStore, InterCharPair};
+
+use super::native_text::NativeText;
 
 fn inter_char_tokens_enabled(st: &EngineState) -> bool {
     st.eqtb.int_par(IntPar::XetexInterCharTokens) > 0
@@ -113,22 +117,12 @@ fn is_hyphen_unit(st: &EngineState, c: i32, hyphen: i32) -> bool {
     c == hyphen || (st.eqtb.int_par(IntPar::XetexDashBreak) > 0 && (c == 8212 || c == 8211))
 }
 
-fn past_next_hyphen(st: &EngineState, f: FontId, start: i32, len: i32) -> i32 {
+/// The offset just past the first hyphen in `text`.
+fn hyphen_end(st: &EngineState, f: FontId, text: &[u16]) -> Option<usize> {
     let hyphen = st.fonts.hyphen_char[f];
-    let mut h = 0;
-    while h < len
-        && !is_hyphen_unit(
-            st,
-            i32::from(st.scanner.native_text[(start + h) as usize]),
-            hyphen,
-        )
-    {
-        h += 1;
-    }
-    if h < len {
-        h += 1;
-    }
-    h
+    text.iter()
+        .position(|&c| is_hyphen_unit(st, i32::from(c), hyphen))
+        .map(|i| i + 1)
 }
 
 fn node_before(st: &EngineState, pp: MemIdx) -> Result<MemIdx, Abort> {
@@ -185,7 +179,19 @@ fn use_glyph_metrics(st: &EngineState) -> bool {
     st.eqtb.int_par(IntPar::XetexUseGlyphMetrics) > 0
 }
 
-fn main_loop_native(st: &mut EngineState, mf: FontId, mut chr: i32) -> Result<bool, Abort> {
+fn main_loop_native(st: &mut EngineState, mf: FontId, chr: i32) -> Result<bool, Abort> {
+    let mut text = st.native_buffers.take_text();
+    let result = native_word(st, mf, chr, &mut text);
+    st.native_buffers.restore_text(text);
+    result
+}
+
+fn native_word(
+    st: &mut EngineState,
+    mf: FontId,
+    mut chr: i32,
+    text: &mut NativeText,
+) -> Result<bool, Abort> {
     if st.input.cur_list.mode.is_outer()
         && st.eqtb.int_par(IntPar::Language) != st.input.cur_list.clang()?
     {
@@ -194,7 +200,6 @@ fn main_loop_native(st: &mut EngineState, mf: FontId, mut chr: i32) -> Result<bo
     // The offset just past the first hyphen of the text still to append, 0 for none.
     let mut h = 0;
     let mut is_hyph = false;
-    st.scanner.native_len = 0;
 
     let inserted_toks = loop {
         let sc = adjust_space_factor(st, chr)?;
@@ -208,19 +213,10 @@ fn main_loop_native(st: &mut EngineState, mf: FontId, mut chr: i32) -> Result<bo
         }
         note_char_class(st, sc);
 
-        if chr > 65535 {
-            st.scanner.reserve_native_text(2)?;
-            st.scanner
-                .push_native_text(((chr - 65536) / 1024 + 0xD800) as u16);
-            st.scanner
-                .push_native_text(((chr - 65536) % 1024 + 0xDC00) as u16);
-        } else {
-            st.scanner.reserve_native_text(1)?;
-            st.scanner.push_native_text(chr as u16);
-        }
+        text.push_char(u32::try_from(chr).or_confusion("native char")?)?;
         is_hyph = is_hyphen_unit(st, chr, st.fonts.hyphen_char[mf]);
         if h == 0 && is_hyph {
-            h = st.scanner.native_len;
+            h = text.len();
         }
 
         get_next(st)?;
@@ -241,38 +237,17 @@ fn main_loop_native(st: &mut EngineState, mf: FontId, mut chr: i32) -> Result<bo
     };
 
     if let Some(mapping) = st.fonts.font_mapping[mf].clone() {
-        let text = &st.scanner.native_text[..st.scanner.native_len as usize];
-        let mapped_len = st.fonts.apply_mapping(&mapping, text);
-        st.scanner.native_len = 0;
-        st.scanner.reserve_native_text(mapped_len)?;
-        h = 0;
-        let hyphen = st.fonts.hyphen_char[mf];
-        for i in 0..mapped_len {
-            let c = st.fonts.mapped_text[i as usize];
-            st.scanner.push_native_text(c);
-            if h == 0 && is_hyphen_unit(st, i32::from(c), hyphen) {
-                h = st.scanner.native_len;
-            }
-        }
+        text.map(&mapping, &mut st.native_buffers.mapped)?;
+        h = hyphen_end(st, mf, text).unwrap_or(0);
     }
 
     if st.eqtb.int_par(IntPar::TracingLostChars) > 0 {
-        let mut i = 0;
-        while i < st.scanner.native_len {
-            let mut c = i32::from(st.scanner.native_text[i as usize]);
-            i += 1;
-            if (0xD800..0xDC00).contains(&c) {
-                c = 65536 + (c - 0xD800) * 1024 + i32::from(st.scanner.native_text[i as usize])
-                    - 0xDC00;
-                i += 1;
-            }
-            if st.fonts.map_char_to_glyph(mf, c)? == 0 {
-                char_warning(st, mf, c)?;
-            }
+        for c in utf16_chars(text) {
+            check_native_char(st, mf, c)?;
         }
     }
 
-    let len = st.scanner.native_len;
+    let len = text.len();
     let mut pp = st.input.cur_list.tail;
     let mut ppp = node_before(st, pp)?;
     if st.input.cur_list.mode.is_paragraph() {
@@ -283,22 +258,12 @@ fn main_loop_native(st: &mut EngineState, mf: FontId, mut chr: i32) -> Result<bo
                 h = remaining;
             }
             if let Some(word) = extendable_native_word(st, mf, pp, ppp) {
-                let old_len = i32::from(st.mem[word].length);
-                remaining = h + old_len;
-                st.scanner.reserve_native_text(remaining)?;
-                let saved_len = st.scanner.native_len;
-                for &c in st.mem.entries(word) {
-                    st.scanner.push_native_text(c);
-                }
-                for i in 0..h {
-                    let c = st.scanner.native_text[(start + i) as usize];
-                    st.scanner.push_native_text(c);
-                }
-                do_locale_linebreaks(st, mf, saved_len, remaining)?;
-                st.scanner.native_len = saved_len;
+                let saved_len = text.push_joined(st.mem.entries(word), start..start + h)?;
+                do_locale_linebreaks(st, mf, &text[saved_len..])?;
+                text.truncate(saved_len);
                 remaining = saved_len - h - start;
                 start = h;
-                h = past_next_hyphen(st, mf, start, remaining);
+                h = hyphen_end(st, mf, &text[start..start + remaining]).unwrap_or(remaining);
                 let next = st.mem[word].link;
                 ppp.set_link(&mut st.mem, next);
                 st.mem[word].link = None;
@@ -306,10 +271,10 @@ fn main_loop_native(st: &mut EngineState, mf: FontId, mut chr: i32) -> Result<bo
                 pp = st.input.cur_list.tail;
                 ppp = st.mem.predecessor(ppp, Some(pp))?;
             } else {
-                do_locale_linebreaks(st, mf, start, h)?;
+                do_locale_linebreaks(st, mf, &text[start..start + h])?;
                 start += h;
                 remaining -= h;
-                h = past_next_hyphen(st, mf, start, remaining);
+                h = hyphen_end(st, mf, &text[start..start + remaining]).unwrap_or(remaining);
             }
             if remaining > 0 || is_hyph {
                 let disc = st.mem.new_disc()?;
@@ -322,20 +287,14 @@ fn main_loop_native(st: &mut EngineState, mf: FontId, mut chr: i32) -> Result<bo
         }
     } else {
         let old = extendable_native_word(st, mf, pp, ppp);
-        let old_len = old.map_or(0, |w| st.mem[w].length);
-        let node = st
-            .mem
-            .new_native_word_node(&st.eqtb, mf, len + i32::from(old_len))?;
+        let old_len = old.map_or(0, |w| usize::from(st.mem[w].length));
+        let node = st.mem.new_native_word_node(&st.eqtb, mf, len + old_len)?;
         pp.set_link(&mut st.mem, node.ptr());
         st.input.cur_list.tail = node.idx();
         if let Some(word) = old {
             st.mem.copy_native_text_into(node, 0, word)?;
         }
-        st.mem.write_native_text(
-            node,
-            usize::from(old_len),
-            &st.scanner.native_text[..len as usize],
-        );
+        st.mem.write_native_text(node, old_len, text);
         let metrics = use_glyph_metrics(st);
         st.fonts.measure_native_node(&mut st.mem, node, metrics)?;
         if let Some(word) = old {
@@ -380,7 +339,7 @@ fn shape_interword_space(st: &mut EngineState, mf: FontId) -> Result<(), Abort> 
     let prev_len = usize::from(st.mem[prev_word].length);
     let tail_len = usize::from(st.mem[tail_word].length);
     let len = prev_len + 1 + tail_len;
-    let joined = st.mem.new_native_word_node(&st.eqtb, mf, len as i32)?;
+    let joined = st.mem.new_native_word_node(&st.eqtb, mf, len)?;
     st.mem.copy_native_text_into(joined, 0, prev_word)?;
     st.mem
         .write_native_text(joined, prev_len, &[u16::from(b' ')]);

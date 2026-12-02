@@ -20,6 +20,7 @@ use crate::base::units::{
     BufPos, FontId, GlueOrder, NodeType, PoolPos, PrimNum, SavePtr, Scaled, StrNumber,
 };
 use crate::build::hyphenation::{HYPH_PRIME, TRIE_OP_SIZE, TrieOp, TriePtr};
+use crate::build::main_control::NativeBuffers;
 use crate::build::main_control::{main_control, main_control_resume};
 use crate::build::packaging::{CurMarks, MarksAction};
 use crate::build::pagebuilder::{PageContents, initialize_pagebuilder_variables};
@@ -231,8 +232,6 @@ pub(crate) fn final_cleanup(st: &mut EngineState) -> Result<(), Abort> {
 
 fn initialize_more_variables(st: &mut EngineState) {
     st.shipout.doing_special = false;
-    st.scanner.native_text_size = 128;
-    st.scanner.native_text = vec![0; 128];
 
     // There is no terminal to answer TeX, so it runs as in nonstopmode.
     st.errors.interaction = InteractionMode::Nonstop;
@@ -906,9 +905,7 @@ pub(crate) fn cleanup(st: &mut EngineState) {
     input.open_levels = Vec::new();
     input.buffer = InputBuffer::default();
 
-    st.scanner.native_text = Vec::new();
-    st.scanner.native_text_size = 0;
-    st.scanner.native_len = 0;
+    st.native_buffers = NativeBuffers::default();
 
     st.eqtb.release_tables();
     st.eqtb.hash = JournaledVec::default();
@@ -938,7 +935,6 @@ pub(crate) fn cleanup(st: &mut EngineState) {
     fonts.skew_char = PerFont::default();
     fonts.metrics = PerFont::default();
     fonts.params = PerFont::default();
-    fonts.mapped_text = Vec::new();
 
     let hyph = &mut st.hyph;
     hyph.hyph_word = Vec::new();

@@ -434,9 +434,6 @@ fn digest_scanner(st: &EngineState) -> u64 {
     ] {
         h.word(value as u64);
     }
-    for &value in &scanner.native_text {
-        h.word(u64::from(value));
-    }
     let (position, buf) = st.shipout.dvi.digest_view();
     for value in position {
         h.word(i64::from(value) as u64);

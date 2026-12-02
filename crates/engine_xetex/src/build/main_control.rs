@@ -39,6 +39,7 @@ mod assign;
 mod boxes;
 mod lists;
 mod main_loop;
+mod native_text;
 
 use align::{align_error, do_endv, init_align, no_align_error, omit_error};
 use assign::prefixed_command;
@@ -56,6 +57,7 @@ use lists::{
 };
 pub(crate) use main_loop::InterCharState;
 use main_loop::{insert_boundary_inter_char_toks, main_control_main_loop};
+pub(crate) use native_text::NativeBuffers;
 
 pub(crate) const LP_CODE_BASE: i32 = 2;
 pub(crate) const RP_CODE_BASE: i32 = 3;

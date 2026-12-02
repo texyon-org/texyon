@@ -537,12 +537,10 @@ impl MemState {
             q = q.link(self).or_confusion("native word run")?;
         }
 
-        let nlen = strings.cur_length();
-        let word = self.new_native_word_node(eqtb, self[first].font, nlen)?;
+        let text = strings.cur_string();
+        let word = self.new_native_word_node(eqtb, self[first].font, text.len())?;
         self[word].subtype = self[first].subtype;
-        let base = strings.cur_string_start().index();
-        self.entries_mut(word)
-            .copy_from_slice(&strings.str_pool[base..base + nlen as usize]);
+        self.entries_mut(word).copy_from_slice(text);
         self[word].width = width;
         fonts.store_justified_native_glyphs(self, word)?;
 
