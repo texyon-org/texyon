@@ -7,8 +7,8 @@ use crate::base::cmd::Cmd;
 use crate::base::codes::ValueLevel;
 use crate::base::command::RelaxCode;
 use crate::base::consts::{
-    ACTIVE_MATH_CHAR, BIGGEST_CHAR, BIGGEST_USV, CHAR_CLASS_LIMIT, MAX_DIMEN, MAX_HALFWORD,
-    NUMBER_MATH_FAMILIES, TEX_INFINITY,
+    ACTIVE_MATH_CHAR, BIGGEST_CHAR, BIGGEST_USV, MAX_DIMEN, MAX_HALFWORD, NUMBER_MATH_FAMILIES,
+    TEX_INFINITY,
 };
 use crate::base::params::IntPar;
 use crate::base::scaled_math::{Overflowing, add_or_sub, fract, mult_and_add, quotient, xn_over_d};
@@ -21,7 +21,7 @@ use crate::print::errors::{Abort, Capacity, OrConfusion, back_error, error, mu_e
 use crate::scanning::input::back_input;
 use crate::state::EngineState;
 use crate::tables::cs::{CsId, CsKind, Frozen};
-use crate::tables::eqtb::Register;
+use crate::tables::eqtb::{CharClass, Register};
 use crate::tables::save::prepare_mag;
 
 const MINUS_TOKEN: Token = Token::other(b'-');
@@ -84,24 +84,26 @@ fn scan_int_up_to(
     Ok(n)
 }
 
-pub(crate) fn scan_char_class(st: &mut EngineState) -> Result<i32, Abort> {
-    scan_int_up_to(
+pub(crate) fn scan_char_class(st: &mut EngineState) -> Result<CharClass, Abort> {
+    let n = scan_int_up_to(
         st,
-        CHAR_CLASS_LIMIT,
+        i32::from(CharClass::IGNORED),
         "Bad character class",
         "A character class must be between 0 and 4096.",
-    )
+    )?;
+    CharClass::new(n).or_confusion("char class")
 }
 
 /// A class between two characters. WEB also lets 4096 through, which indexes past the
 /// interchartoks tree, so this keeps to the 0..4095 its help text promises.
-pub(crate) fn scan_char_class_not_ignored(st: &mut EngineState) -> Result<i32, Abort> {
-    scan_int_up_to(
+pub(crate) fn scan_char_class_not_ignored(st: &mut EngineState) -> Result<CharClass, Abort> {
+    let n = scan_int_up_to(
         st,
-        CHAR_CLASS_LIMIT - 1,
+        i32::from(CharClass::BOUNDARY),
         "Bad character class",
         "A class for inter-character transitions must be between 0 and 4095.",
-    )
+    )?;
+    CharClass::new(n).or_confusion("char class")
 }
 
 pub(crate) fn scan_eight_bit_int(st: &mut EngineState) -> Result<i32, Abort> {

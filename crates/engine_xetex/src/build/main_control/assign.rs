@@ -35,7 +35,7 @@ use crate::state::EngineState;
 use crate::tables::cs::{CsId, CsKind};
 use crate::tables::eqtb::{
     self, CatLoc, CodeTable, DelLoc, DimenLoc, EqStore, FontLoc, GlueLoc, IntLoc, InterCharPair,
-    LcLoc, MathLoc, SfLoc, ShapeLoc, ShapeRef, ToksLoc, UcLoc, XetexCode,
+    LcLoc, MathLoc, SfCode, SfLoc, ShapeLoc, ShapeRef, ToksLoc, UcLoc, XetexCode,
 };
 
 fn new_interaction(st: &mut EngineState, mode: InteractionMode) {
@@ -818,11 +818,10 @@ fn xetex_def_code(st: &mut EngineState, global: bool, code: XetexCode) -> Result
     let c = scan_usv_num(st)?;
     match code {
         XetexCode::CharClass => {
-            let sf = st.eqtb.sf_code(c) % 65536;
+            let sf = st.eqtb.sf_code(c);
             scan_optional_equals(st)?;
             let class = scan_char_class(st)?;
-            let v = class.wrapping_mul(65536).wrapping_add(sf);
-            eqtb::define(st, global, SfLoc::of(c), v)?;
+            eqtb::define(st, global, SfLoc::of(c), SfCode { class, ..sf })?;
         }
         XetexCode::MathCodeNum => {
             scan_optional_equals(st)?;
@@ -883,10 +882,11 @@ fn def_code(st: &mut EngineState, global: bool, table: CodeTable) -> Result<(), 
         CodeTable::Lc => eqtb::define(st, global, LcLoc::of(c), v),
         CodeTable::Uc => eqtb::define(st, global, UcLoc::of(c), v),
         CodeTable::Sf => {
-            let v = (st.eqtb.sf_code(c) / 65536)
-                .wrapping_mul(65536)
-                .wrapping_add(v);
-            eqtb::define(st, global, SfLoc::of(c), v)
+            let sf = SfCode {
+                factor: u16::try_from(v).or_confusion("sfcode")?,
+                class: st.eqtb.sf_code(c).class,
+            };
+            eqtb::define(st, global, SfLoc::of(c), sf)
         }
         CodeTable::Math => {
             let v = if v == 32768 {

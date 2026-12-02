@@ -44,7 +44,7 @@ use crate::print::{
 };
 use crate::state::EngineState;
 use crate::tables::cs::{CsId, NameSlot};
-use crate::tables::eqtb::{EqStore, EqtbState, InterCharPair, ShapeRef};
+use crate::tables::eqtb::{CharClass, EqStore, EqtbState, InterCharPair, SfCode, ShapeRef};
 use crate::tables::hash::{HASH_PRIME, HashEntry, PrimEntry};
 
 const FORMAT_HEADER_MAGIC: i32 = 0x5454_4E43;
@@ -96,6 +96,30 @@ macro_rules! newtype_item {
             }
         }
     )*};
+}
+
+impl FmtItem for CharClass {
+    const SIZE: usize = 4;
+    #[inline]
+    fn put(self, out: &mut Vec<u8>) {
+        i32::from(self).put(out);
+    }
+    #[inline]
+    fn get(bytes: &[u8]) -> Option<Self> {
+        i32::get(bytes).and_then(CharClass::new)
+    }
+}
+
+impl FmtItem for SfCode {
+    const SIZE: usize = 4;
+    #[inline]
+    fn put(self, out: &mut Vec<u8>) {
+        self.packed().put(out);
+    }
+    #[inline]
+    fn get(bytes: &[u8]) -> Option<Self> {
+        i32::get(bytes).and_then(SfCode::from_packed)
+    }
 }
 
 impl FmtItem for Cmd {
@@ -891,7 +915,7 @@ fn runs<S: FmtStream, T: FmtItem + PartialEq>(s: &mut S, v: &mut [T]) -> Result<
 
 /// The `\XeTeXinterchartoks` lists: a count, then each pair's classes and list.
 fn inter_char_toks<S: FmtStream>(s: &mut S, eqtb: &mut EqtbState) -> Result<(), Abort> {
-    let mut entries: Vec<([i32; 2], TokenList)> = eqtb
+    let mut entries: Vec<([CharClass; 2], TokenList)> = eqtb
         .inter_char
         .entries()
         .map(|(pair, list, _)| (pair.classes(), list))
@@ -900,7 +924,7 @@ fn inter_char_toks<S: FmtStream>(s: &mut S, eqtb: &mut EqtbState) -> Result<(), 
     s.int_in(&mut n, 0, i32::MAX)?;
     if S::LOADING {
         let n = usize::try_from(n).map_err(|_| bad_fmt())?;
-        entries = vec![([0; 2], TokenList::NULL); n];
+        entries = vec![([CharClass::default(); 2], TokenList::NULL); n];
     }
     for (classes, list) in &mut entries {
         s.items(classes)?;

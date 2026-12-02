@@ -234,7 +234,7 @@ fn digest_save_entry(h: &mut Fnv, entry: &SaveEntry) {
             h.i32s(&[16, o.loc.raw(), o.value, i32::from(o.level)])
         }
         SaveEntry::Restore(Restore::Sf(o)) => {
-            h.i32s(&[17, o.loc.raw(), o.value, i32::from(o.level)])
+            h.i32s(&[17, o.loc.raw(), o.value.packed(), i32::from(o.level)])
         }
         SaveEntry::Restore(Restore::Math(o)) => {
             h.i32s(&[18, o.loc.raw(), o.value, i32::from(o.level)]);
@@ -244,7 +244,13 @@ fn digest_save_entry(h: &mut Fnv, entry: &SaveEntry) {
         }
         SaveEntry::Restore(Restore::InterChar(o)) => {
             let [first, second] = o.loc.classes();
-            h.i32s(&[20, first, second, o.value.raw(), i32::from(o.level)]);
+            h.i32s(&[
+                20,
+                i32::from(first),
+                i32::from(second),
+                o.value.raw(),
+                i32::from(o.level),
+            ]);
         }
         SaveEntry::Restore(Restore::Int(o)) => {
             h.i32s(&[7, o.loc.raw(), o.value, i32::from(o.level)]);

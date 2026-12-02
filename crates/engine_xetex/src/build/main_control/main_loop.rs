@@ -3,7 +3,6 @@
 use std::mem;
 
 use crate::base::cmd::Cmd;
-use crate::base::consts::CHAR_CLASS_LIMIT;
 use crate::base::mode::Mode;
 use crate::base::params::IntPar;
 use crate::base::token::{Token, TokenList};
@@ -24,7 +23,7 @@ use crate::print::errors::{Abort, OrConfusion};
 use crate::scanning::input::{TOKEN_LIST, TokenType, back_input, begin_token_list};
 use crate::scanning::scan::{get_next, scan_char_num, scan_usv_num, x_token};
 use crate::state::EngineState;
-use crate::tables::eqtb::{EqStore, InterCharPair};
+use crate::tables::eqtb::{CharClass, EqStore, InterCharPair};
 
 use super::native_text::NativeText;
 
@@ -32,7 +31,7 @@ fn inter_char_tokens_enabled(st: &EngineState) -> bool {
     st.eqtb.int_par(IntPar::XetexInterCharTokens) > 0
 }
 
-fn inter_char_toks(st: &EngineState, first: i32, second: i32) -> Option<TokenList> {
+fn inter_char_toks(st: &EngineState, first: CharClass, second: CharClass) -> Option<TokenList> {
     let pair = InterCharPair::new(first, second)?;
     let list = st.eqtb.inter_char.get(pair);
     (!list.is_null()).then_some(list)
@@ -43,11 +42,11 @@ pub(super) fn insert_boundary_inter_char_toks(st: &mut EngineState) -> Result<bo
         return Ok(false);
     }
     let sc = st.interchar.space_class;
-    if sc == CHAR_CLASS_LIMIT || st.interchar.prev_class == CHAR_CLASS_LIMIT - 1 {
+    if sc == CharClass::IGNORED || st.interchar.prev_class == CharClass::BOUNDARY {
         return Ok(false);
     }
-    st.interchar.prev_class = CHAR_CLASS_LIMIT - 1;
-    let Some(list) = inter_char_toks(st, sc, CHAR_CLASS_LIMIT - 1) else {
+    st.interchar.prev_class = CharClass::BOUNDARY;
+    let Some(list) = inter_char_toks(st, sc, CharClass::BOUNDARY) else {
         return Ok(false);
     };
     st.scanner.cur_tok = match st.scanner.cur_cs {
@@ -59,12 +58,16 @@ pub(super) fn insert_boundary_inter_char_toks(st: &mut EngineState) -> Result<bo
     Ok(true)
 }
 
-fn insert_inter_char_toks_before(st: &mut EngineState, sc: i32, chr: i32) -> Result<bool, Abort> {
-    if !inter_char_tokens_enabled(st) || sc == CHAR_CLASS_LIMIT {
+fn insert_inter_char_toks_before(
+    st: &mut EngineState,
+    sc: CharClass,
+    chr: i32,
+) -> Result<bool, Abort> {
+    if !inter_char_tokens_enabled(st) || sc == CharClass::IGNORED {
         return Ok(false);
     }
     let prev = st.interchar.prev_class;
-    if prev == CHAR_CLASS_LIMIT - 1
+    if prev == CharClass::BOUNDARY
         && st.input.cur_input.state == TOKEN_LIST
         && st.input.cur_input.token_type() == TokenType::BackedUpChar
     {
@@ -84,16 +87,16 @@ fn insert_inter_char_toks_before(st: &mut EngineState, sc: i32, chr: i32) -> Res
     Ok(true)
 }
 
-fn note_char_class(st: &mut EngineState, sc: i32) {
-    if inter_char_tokens_enabled(st) && sc != CHAR_CLASS_LIMIT {
+fn note_char_class(st: &mut EngineState, sc: CharClass) {
+    if inter_char_tokens_enabled(st) && sc != CharClass::IGNORED {
         st.interchar.prev_class = sc;
     }
 }
 
 #[inline(always)]
-fn adjust_space_factor(st: &mut EngineState, chr: i32) -> Result<i32, Abort> {
+fn adjust_space_factor(st: &mut EngineState, chr: i32) -> Result<CharClass, Abort> {
     let sf_code = st.eqtb.sf_code(chr);
-    let s = sf_code % 65536;
+    let s = i32::from(sf_code.factor);
     let Mode::Horizontal { space_factor, .. } = &mut st.input.cur_list.mode else {
         return Err(Abort::Confusion("space factor"));
     };
@@ -108,8 +111,8 @@ fn adjust_space_factor(st: &mut EngineState, chr: i32) -> Result<i32, Abort> {
     } else {
         *space_factor = s;
     }
-    st.interchar.space_class = sf_code / 65536;
-    Ok(st.interchar.space_class)
+    st.interchar.space_class = sf_code.class;
+    Ok(sf_code.class)
 }
 
 #[inline]
@@ -203,12 +206,12 @@ fn native_word(
 
     let inserted_toks = loop {
         let sc = adjust_space_factor(st, chr)?;
-        let was_boundary = st.interchar.prev_class == CHAR_CLASS_LIMIT - 1;
+        let was_boundary = st.interchar.prev_class == CharClass::BOUNDARY;
         if insert_inter_char_toks_before(st, sc, chr)? {
             if was_boundary {
                 return Ok(true);
             }
-            st.interchar.prev_class = CHAR_CLASS_LIMIT - 1;
+            st.interchar.prev_class = CharClass::BOUNDARY;
             break true;
         }
         note_char_class(st, sc);
@@ -503,7 +506,7 @@ pub(super) fn main_control_main_loop(
     {
         append_src_special(st)?;
     }
-    st.interchar.prev_class = CHAR_CLASS_LIMIT - 1;
+    st.interchar.prev_class = CharClass::BOUNDARY;
 
     let mf = st.eqtb.cur_font();
     if st.fonts.is_native_font(mf) {
@@ -743,10 +746,10 @@ fn lookahead(st: &mut EngineState, lk: &mut LigKern) -> Result<(), Abort> {
     }
 
     let sc = adjust_space_factor(st, lk.chr)?;
-    let was_boundary = st.interchar.prev_class == CHAR_CLASS_LIMIT - 1;
+    let was_boundary = st.interchar.prev_class == CharClass::BOUNDARY;
     if insert_inter_char_toks_before(st, sc, lk.chr)? {
         if !was_boundary {
-            st.interchar.prev_class = CHAR_CLASS_LIMIT - 1;
+            st.interchar.prev_class = CharClass::BOUNDARY;
         }
         // WEB leaves here without `wrapup`, which loses a pending ligature (UPSTREAM_BUGS.md 15).
         lk.inserted_toks = true;
@@ -768,7 +771,7 @@ fn lookahead(st: &mut EngineState, lk: &mut LigKern) -> Result<(), Abort> {
 /// between runs of the main loop.
 #[derive(Default, Clone)]
 pub(crate) struct InterCharState {
-    pub space_class: i32,
+    pub space_class: CharClass,
     /// The class before it, the boundary class when tokens were just inserted.
-    pub prev_class: i32,
+    pub prev_class: CharClass,
 }

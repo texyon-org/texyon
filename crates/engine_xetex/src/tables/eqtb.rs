@@ -3,10 +3,12 @@
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
 
+use bytemuck::{Pod, Zeroable};
+
 use crate::base::cmd::Cmd;
 use crate::base::codes::code_enum;
 use crate::base::command::Command;
-use crate::base::consts::{CHAR_CLASS_LIMIT, LEVEL_ONE, LEVEL_ZERO, NULL_FONT, NUMBER_USVS};
+use crate::base::consts::{LEVEL_ONE, LEVEL_ZERO, NULL_FONT, NUMBER_USVS};
 use crate::base::params::{DimenPar, GluePar, IntPar, TokPar};
 use crate::base::token::TokenList;
 use crate::base::units::{FontId, MemPtr, PrimNum, Scaled, StrNumber};
@@ -34,6 +36,7 @@ pub(crate) trait EqValue: JournalWord + PartialEq {
 impl EqValue for i32 {}
 impl EqValue for FontId {}
 impl EqValue for Cmd {}
+impl EqValue for SfCode {}
 
 impl EqValue for Command {
     #[inline]
@@ -339,7 +342,7 @@ tables!(
     cat_codes: Cmd,
     lc_codes: i32,
     uc_codes: i32,
-    sf_codes: i32,
+    sf_codes: SfCode,
     math_codes: i32,
     del_codes: i32,
 );
@@ -409,27 +412,70 @@ impl SaveStackState {
     }
 }
 
+/// XeTeX's character class, set by `\XeTeXcharclass`.
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Hash, Default, Pod, Zeroable)]
+#[repr(transparent)]
+pub(crate) struct CharClass(u16);
+
+impl CharClass {
+    /// The class at word boundaries: glue, a box, the start of a word.
+    pub(crate) const BOUNDARY: CharClass = CharClass(4095);
+    /// Characters that never take inter-character tokens.
+    pub(crate) const IGNORED: CharClass = CharClass(4096);
+
+    pub(crate) fn new(n: i32) -> Option<CharClass> {
+        u16::try_from(n)
+            .ok()
+            .filter(|&n| n <= Self::IGNORED.0)
+            .map(CharClass)
+    }
+}
+
+impl From<CharClass> for i32 {
+    fn from(class: CharClass) -> i32 {
+        i32::from(class.0)
+    }
+}
+
+/// An `\sfcode` slot: the space factor code and the character class.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Hash, Default, Pod, Zeroable)]
+#[repr(C)]
+pub(crate) struct SfCode {
+    pub factor: u16,
+    pub class: CharClass,
+}
+
+impl SfCode {
+    /// The WEB packing: the class times 65536 plus the factor.
+    pub(crate) fn packed(self) -> i32 {
+        i32::from(self.class) * 65536 + i32::from(self.factor)
+    }
+
+    pub(crate) fn from_packed(packed: i32) -> Option<SfCode> {
+        Some(SfCode {
+            factor: u16::try_from(packed % 65536)
+                .ok()
+                .filter(|&f| f <= 0x7FFF)?,
+            class: CharClass::new(packed / 65536)?,
+        })
+    }
+}
+
+/// Two classes with `\XeTeXinterchartoks` between them, neither of them ignored.
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
 pub(crate) struct InterCharPair {
-    first: u16,
-    second: u16,
+    first: CharClass,
+    second: CharClass,
 }
 
 impl InterCharPair {
-    pub(crate) fn new(first: i32, second: i32) -> Option<InterCharPair> {
-        let class = |c: i32| {
-            u16::try_from(c)
-                .ok()
-                .filter(|&c| i32::from(c) < CHAR_CLASS_LIMIT)
-        };
-        Some(InterCharPair {
-            first: class(first)?,
-            second: class(second)?,
-        })
+    pub(crate) fn new(first: CharClass, second: CharClass) -> Option<InterCharPair> {
+        (first != CharClass::IGNORED && second != CharClass::IGNORED)
+            .then_some(InterCharPair { first, second })
     }
 
-    pub(crate) fn classes(self) -> [i32; 2] {
-        [i32::from(self.first), i32::from(self.second)]
+    pub(crate) fn classes(self) -> [CharClass; 2] {
+        [self.first, self.second]
     }
 }
 
@@ -439,7 +485,7 @@ impl_eq_loc!(
     TokenList,
     inter_char,
     InterChar,
-    |p| usize::from(p.first) * 4096 + usize::from(p.second)
+    |p| usize::from(p.first.0) * 4096 + usize::from(p.second.0)
 );
 
 /// A register number: `\count`, `\dimen`, `\skip`, `\muskip`, `\toks` or `\box` 0 to 32767.
@@ -780,9 +826,9 @@ code_loc!(CatLoc, Cmd, cat_codes, Cat);
 code_loc!(LcLoc, i32, lc_codes, Lc);
 code_loc!(UcLoc, i32, uc_codes, Uc);
 code_loc!(
-    /// An `\sfcode` entry: the space factor, and XeTeX's character class times 65536.
+    /// An `\sfcode` entry, which also holds the `\XeTeXcharclass`.
     SfLoc,
-    i32,
+    SfCode,
     sf_codes,
     Sf
 );
@@ -840,7 +886,7 @@ pub(crate) struct EqtbState {
     pub cat_codes: Table<CatLoc, Cmd>,
     pub lc_codes: Table<LcLoc, i32>,
     pub uc_codes: Table<UcLoc, i32>,
-    pub sf_codes: Table<SfLoc, i32>,
+    pub sf_codes: Table<SfLoc, SfCode>,
     pub math_codes: Table<MathLoc, i32>,
     pub del_codes: Table<DelLoc, i32>,
     pub inter_char: SparseTable<InterCharPair, TokenList>,
@@ -903,7 +949,7 @@ impl EqtbState {
         self.cat_codes = Table::new(usvs, Cmd::ESCAPE);
         self.lc_codes = Table::new(usvs, 0);
         self.uc_codes = Table::new(usvs, 0);
-        self.sf_codes = Table::new(usvs, 0);
+        self.sf_codes = Table::new(usvs, SfCode::default());
         self.math_codes = Table::new(usvs, 0);
         self.del_codes = Table::new(usvs, -1);
     }
@@ -1039,7 +1085,7 @@ impl EqtbState {
         self.uc_codes.get(UcLoc::of(c))
     }
     #[inline]
-    pub(crate) fn sf_code(&self, c: i32) -> i32 {
+    pub(crate) fn sf_code(&self, c: i32) -> SfCode {
         self.sf_codes.get(SfLoc::of(c))
     }
     #[inline]

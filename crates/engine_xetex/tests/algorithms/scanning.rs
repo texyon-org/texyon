@@ -385,3 +385,13 @@ fn a_non_mu_dimension_after_mkern_gives_one_error_and_keeps_its_value() {
     );
     assert_eq!(r.shown(), ["1.11108pt"]);
 }
+
+#[test]
+fn sfcode_and_char_class_share_a_slot_without_clobbering() {
+    let r = run(r"\XeTeXcharclass`a=7 \sfcode`a=999
+                  {\sfcode`a=500 \XeTeXcharclass`a=3}
+                  \showthe\sfcode`a \showthe\XeTeXcharclass`a
+                  \sfcode`a=1 \showthe\XeTeXcharclass`a
+                  \XeTeXcharclass`a=4096 \showthe\sfcode`a");
+    assert_eq!(r.shown(), ["999", "7", "7", "1"]);
+}

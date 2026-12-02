@@ -56,7 +56,7 @@ use crate::shipout::pic::forget_probed_pdfs;
 use crate::shipout::synctex::synctex_init_command;
 use crate::state::{ConfigState, EngineState};
 use crate::tables::cs::{CsId, Frozen, NameSlot};
-use crate::tables::eqtb::{CatLoc, DelLoc, GlueLoc, LcLoc, MathLoc, SfLoc, UcLoc};
+use crate::tables::eqtb::{CatLoc, DelLoc, GlueLoc, LcLoc, MathLoc, SfCode, SfLoc, UcLoc};
 use crate::tables::hash::{HASH_PRIME, HASH_SIZE};
 use crate::tables::primitives::{PRIMITIVES, PrimInit};
 use crate::tables::save::GroupCode;
@@ -371,7 +371,13 @@ fn initialize_more_initex_variables(st: &mut EngineState, format_ident: StrNumbe
     for k in 0..NUMBER_USVS {
         eqtb.cat_codes.set_value(CatLoc::of(k), Cmd::OtherChar);
         eqtb.math_codes.set_value(MathLoc::of(k), k);
-        eqtb.sf_codes.set_value(SfLoc::of(k), 1000);
+        eqtb.sf_codes.set_value(
+            SfLoc::of(k),
+            SfCode {
+                factor: 1000,
+                ..SfCode::default()
+            },
+        );
     }
 
     for (c, cat) in [
@@ -399,7 +405,13 @@ fn initialize_more_initex_variables(st: &mut EngineState, format_ident: StrNumbe
             eqtb.lc_codes.set_value(LcLoc::of(c), lower);
             eqtb.uc_codes.set_value(UcLoc::of(c), k);
         }
-        eqtb.sf_codes.set_value(SfLoc::of(k), 999);
+        eqtb.sf_codes.set_value(
+            SfLoc::of(k),
+            SfCode {
+                factor: 999,
+                ..SfCode::default()
+            },
+        );
     }
 
     eqtb.set_int_par(IntPar::Mag, 1000);

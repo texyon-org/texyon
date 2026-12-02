@@ -11,7 +11,6 @@ pub const NUMBER_USVS: i32 = BIGGEST_USV + 1;
 pub const TOO_BIG_USV: i32 = BIGGEST_USV + 1;
 pub const ACTIVE_MATH_CHAR: i32 = 0x1F_FFFF;
 pub const BIGGEST_LANG: i32 = 255;
-pub const CHAR_CLASS_LIMIT: i32 = 4096;
 
 pub const MAX_HALFWORD: i32 = 0x3FFF_FFFF;
 pub const MAX_DIMEN: Scaled = Scaled::from_raw(0x3FFF_FFFF);
