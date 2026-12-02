@@ -821,7 +821,7 @@ fn xetex_def_code(st: &mut EngineState, global: bool, code: XetexCode) -> Result
             let sf = st.eqtb.sf_code(c);
             scan_optional_equals(st)?;
             let class = scan_char_class(st)?;
-            eqtb::define(st, global, SfLoc::of(c), SfCode { class, ..sf })?;
+            eqtb::define(st, global, SfLoc::of(c), sf.with_class(class))?;
         }
         XetexCode::MathCodeNum => {
             scan_optional_equals(st)?;
@@ -856,7 +856,7 @@ fn def_code(st: &mut EngineState, global: bool, table: CodeTable) -> Result<(), 
     let max = match table {
         CodeTable::Cat => Cmd::MAX_CHAR_CODE.into(),
         CodeTable::Math => 0x8000,
-        CodeTable::Sf => 0x7FFF,
+        CodeTable::Sf => SfCode::MAX_FACTOR.into(),
         CodeTable::Del => 0xFF_FFFF,
         CodeTable::Lc | CodeTable::Uc => BIGGEST_USV,
     };
@@ -882,10 +882,7 @@ fn def_code(st: &mut EngineState, global: bool, table: CodeTable) -> Result<(), 
         CodeTable::Lc => eqtb::define(st, global, LcLoc::of(c), v),
         CodeTable::Uc => eqtb::define(st, global, UcLoc::of(c), v),
         CodeTable::Sf => {
-            let sf = SfCode {
-                factor: u16::try_from(v).or_confusion("sfcode")?,
-                class: st.eqtb.sf_code(c).class,
-            };
+            let sf = st.eqtb.sf_code(c).with_factor(v).or_confusion("sfcode")?;
             eqtb::define(st, global, SfLoc::of(c), sf)
         }
         CodeTable::Math => {

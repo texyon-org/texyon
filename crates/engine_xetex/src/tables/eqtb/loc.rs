@@ -1,5 +1,7 @@
 //! Locations of the parameters, registers, fonts and shapes.
 
+use bytemuck::{Pod, Zeroable};
+
 use crate::base::codes::code_enum;
 use crate::base::command::Command;
 use crate::base::params::{DimenPar, GluePar, IntPar, TokPar};
@@ -243,7 +245,7 @@ impl ShapeLoc {
 
 impl_eq_loc!(ShapeLoc, Table, ShapeRef, shapes, Shape, |l| l as usize);
 
-#[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Hash, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Hash, Pod, Zeroable)]
 #[repr(transparent)]
 pub(crate) struct ShapeRef(MemPtr);
 

@@ -96,7 +96,7 @@ fn note_char_class(st: &mut EngineState, sc: CharClass) {
 #[inline(always)]
 fn adjust_space_factor(st: &mut EngineState, chr: i32) -> Result<CharClass, Abort> {
     let sf_code = st.eqtb.sf_code(chr);
-    let s = i32::from(sf_code.factor);
+    let s = i32::from(sf_code.factor());
     let Mode::Horizontal { space_factor, .. } = &mut st.input.cur_list.mode else {
         return Err(Abort::Confusion("space factor"));
     };
@@ -111,8 +111,8 @@ fn adjust_space_factor(st: &mut EngineState, chr: i32) -> Result<CharClass, Abor
     } else {
         *space_factor = s;
     }
-    st.interchar.space_class = sf_code.class;
-    Ok(sf_code.class)
+    st.interchar.space_class = sf_code.class();
+    Ok(sf_code.class())
 }
 
 #[inline]

@@ -371,13 +371,7 @@ fn initialize_more_initex_variables(st: &mut EngineState, format_ident: StrNumbe
     for k in 0..NUMBER_USVS {
         eqtb.cat_codes.set_value(CatLoc::of(k), Cmd::OtherChar);
         eqtb.math_codes.set_value(MathLoc::of(k), k);
-        eqtb.sf_codes.set_value(
-            SfLoc::of(k),
-            SfCode {
-                factor: 1000,
-                ..SfCode::default()
-            },
-        );
+        eqtb.sf_codes.set_value(SfLoc::of(k), SfCode::NORMAL);
     }
 
     for (c, cat) in [
@@ -405,13 +399,7 @@ fn initialize_more_initex_variables(st: &mut EngineState, format_ident: StrNumbe
             eqtb.lc_codes.set_value(LcLoc::of(c), lower);
             eqtb.uc_codes.set_value(UcLoc::of(c), k);
         }
-        eqtb.sf_codes.set_value(
-            SfLoc::of(k),
-            SfCode {
-                factor: 999,
-                ..SfCode::default()
-            },
-        );
+        eqtb.sf_codes.set_value(SfLoc::of(k), SfCode::UPPERCASE);
     }
 
     eqtb.set_int_par(IntPar::Mag, 1000);

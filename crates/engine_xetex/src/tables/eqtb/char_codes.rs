@@ -39,23 +39,54 @@ impl From<CharClass> for i32 {
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Hash, Default, Pod, Zeroable)]
 #[repr(C)]
 pub(crate) struct SfCode {
-    pub factor: u16,
-    pub class: CharClass,
+    factor: u16,
+    class: CharClass,
 }
 
 impl SfCode {
+    /// The largest space factor code `\sfcode` takes.
+    pub(crate) const MAX_FACTOR: u16 = 0x7FFF;
+    /// INITEX's code for most characters.
+    pub(crate) const NORMAL: SfCode = SfCode {
+        factor: 1000,
+        class: CharClass(0),
+    };
+    /// INITEX's code for uppercase letters.
+    pub(crate) const UPPERCASE: SfCode = SfCode {
+        factor: 999,
+        class: CharClass(0),
+    };
+
+    pub(crate) fn factor(self) -> u16 {
+        self.factor
+    }
+
+    pub(crate) fn class(self) -> CharClass {
+        self.class
+    }
+
+    /// This code with space factor `factor`, if it is in range.
+    pub(crate) fn with_factor(self, factor: i32) -> Option<SfCode> {
+        let factor = u16::try_from(factor)
+            .ok()
+            .filter(|&f| f <= Self::MAX_FACTOR)?;
+        Some(SfCode { factor, ..self })
+    }
+
+    pub(crate) fn with_class(self, class: CharClass) -> SfCode {
+        SfCode { class, ..self }
+    }
+
     /// The WEB packing: the class times 65536 plus the factor.
     pub(crate) fn packed(self) -> i32 {
         i32::from(self.class) * 65536 + i32::from(self.factor)
     }
 
     pub(crate) fn from_packed(packed: i32) -> Option<SfCode> {
-        Some(SfCode {
-            factor: u16::try_from(packed % 65536)
-                .ok()
-                .filter(|&f| f <= 0x7FFF)?,
-            class: CharClass::new(packed / 65536)?,
-        })
+        let class = CharClass::new(packed / 65536)?;
+        SfCode::default()
+            .with_class(class)
+            .with_factor(packed % 65536)
     }
 }
 
@@ -67,6 +98,9 @@ pub(crate) struct InterCharPair {
 }
 
 impl InterCharPair {
+    /// The classes that pair up, the ones below [`CharClass::IGNORED`].
+    const CLASSES: usize = CharClass::IGNORED.0 as usize;
+
     pub(crate) fn new(first: CharClass, second: CharClass) -> Option<InterCharPair> {
         (first != CharClass::IGNORED && second != CharClass::IGNORED)
             .then_some(InterCharPair { first, second })
@@ -83,7 +117,7 @@ impl_eq_loc!(
     TokenList,
     inter_char,
     InterChar,
-    |p| usize::from(p.first.0) * 4096 + usize::from(p.second.0)
+    |p| usize::from(p.first.0) * InterCharPair::CLASSES + usize::from(p.second.0)
 );
 
 macro_rules! code_loc {

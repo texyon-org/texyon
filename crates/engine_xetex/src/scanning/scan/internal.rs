@@ -217,14 +217,14 @@ fn fetch_def_code(st: &mut EngineState, m: CodeTable) -> Result<i32, Abort> {
         CodeTable::Cat => st.eqtb.cat_code(n).raw(),
         CodeTable::Lc => st.eqtb.lc_code(n),
         CodeTable::Uc => st.eqtb.uc_code(n),
-        CodeTable::Sf => i32::from(st.eqtb.sf_code(n).factor),
+        CodeTable::Sf => i32::from(st.eqtb.sf_code(n).factor()),
     })
 }
 
 fn fetch_xetex_def_code(st: &mut EngineState, m: XetexCode) -> Result<i32, Abort> {
     let n = scan_usv_num(st)?;
     let (err, help1, help0) = match m {
-        XetexCode::CharClass => return Ok(i32::from(st.eqtb.sf_code(n).class)),
+        XetexCode::CharClass => return Ok(i32::from(st.eqtb.sf_code(n).class())),
         XetexCode::MathCodeNum => return Ok(st.eqtb.math_code(n)),
         XetexCode::DelCodeNum => return Ok(st.eqtb.del_code(n)),
         XetexCode::MathCode => (
