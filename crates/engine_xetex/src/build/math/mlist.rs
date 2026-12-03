@@ -559,15 +559,12 @@ fn make_op(st: &mut EngineState, q: NodePtr<Noad>, style: MathStyle) -> Result<S
 
         let x = clean_box(st, st.mem[q].nucleus, style)?;
 
-        let cur_f = st.scanner.cur_f;
-        if st.fonts.font_is_ot_math(cur_f)
+        if st.fonts.font_is_ot_math(f)
             && let Some(glyph) = st.mem.glyph_whatsit(st.mem[x].list_ptr)
         {
             let (width, height, depth) = 'found: {
                 if style < MathStyle::TEXT {
-                    let mut h1 = st
-                        .fonts
-                        .get_ot_math_constant(cur_f, DISPLAYOPERATORMINHEIGHT);
+                    let mut h1 = st.fonts.get_ot_math_constant(f, DISPLAYOPERATORMINHEIGHT);
                     let size_h = f64::from(st.mem[glyph].height + st.mem[glyph].depth) * 5.0 / 4.0;
                     if f64::from(h1) < size_h {
                         h1 = Scaled::from_raw(size_h as i32);
@@ -576,9 +573,7 @@ fn make_op(st: &mut EngineState, q: NodePtr<Noad>, style: MathStyle) -> Result<S
                     let mut n: i32 = 0;
                     let mut h2 = Scaled::ZERO;
                     loop {
-                        let g = st
-                            .fonts
-                            .get_ot_math_variant(cur_f, c_glyph, n, &mut h2, false);
+                        let g = st.fonts.get_ot_math_variant(f, c_glyph, n, &mut h2, false);
                         if h2 > Scaled::ZERO {
                             st.mem[glyph].glyph = g as u16;
                             st.fonts.measure_glyph(&mut st.mem, glyph)?;
@@ -589,9 +584,9 @@ fn make_op(st: &mut EngineState, q: NodePtr<Noad>, style: MathStyle) -> Result<S
                         }
                     }
                     if h2 < Scaled::ZERO {
-                        if let Some(assembly) = st.fonts.get_ot_assembly(cur_f, c_glyph, false) {
+                        if let Some(assembly) = st.fonts.get_ot_assembly(f, c_glyph, false) {
                             glyph.free(&mut st.mem);
-                            let b = build_opentype_assembly(st, cur_f, &assembly, h1, false)?;
+                            let b = build_opentype_assembly(st, f, &assembly, h1, false)?;
                             st.mem[x].list_ptr = b.ptr();
                             delta = Scaled::ZERO;
                             break 'found (st.mem[b].width, st.mem[b].height, st.mem[b].depth);
@@ -602,7 +597,7 @@ fn make_op(st: &mut EngineState, q: NodePtr<Noad>, style: MathStyle) -> Result<S
                 }
                 delta = st
                     .fonts
-                    .get_ot_math_ital_corr(cur_f, i32::from(st.mem[glyph].glyph));
+                    .get_ot_math_ital_corr(f, i32::from(st.mem[glyph].glyph));
                 (
                     st.mem[glyph].width,
                     st.mem[glyph].height,

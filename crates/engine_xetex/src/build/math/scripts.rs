@@ -30,7 +30,6 @@ impl MemState {
 struct ScriptKernAttachment {
     p: MemPtr,
     kern: Scaled,
-    is_ot_math: bool,
 }
 
 fn maybe_attach_script_kern(
@@ -42,22 +41,14 @@ fn maybe_attach_script_kern(
     kind: ScriptKind,
     shift: Scaled,
 ) -> Result<ScriptKernAttachment, Abort> {
-    let cur_f = st.scanner.cur_f;
-    let nucleus = st.mem.glyph_whatsit(p);
-
-    if !st.fonts.font_is_ot_math(cur_f) {
+    let Some(nucleus) = st
+        .mem
+        .glyph_whatsit(p)
+        .filter(|&g| st.fonts.font_is_ot_math(st.mem[g].font))
+    else {
         return Ok(ScriptKernAttachment {
             p,
             kern: Scaled::ZERO,
-            is_ot_math: false,
-        });
-    }
-
-    let Some(nucleus) = nucleus else {
-        return Ok(ScriptKernAttachment {
-            p,
-            kern: Scaled::ZERO,
-            is_ot_math: true,
         });
     };
 
@@ -76,11 +67,7 @@ fn maybe_attach_script_kern(
         st.mem.append_to_new_hlist(q, k.ptr());
         st.mem[q.any()].new_hlist
     };
-    Ok(ScriptKernAttachment {
-        p,
-        kern,
-        is_ot_math: true,
-    })
+    Ok(ScriptKernAttachment { p, kern })
 }
 
 #[derive(Clone, Copy)]
@@ -173,7 +160,6 @@ struct SubSupStackInput {
 
 fn finish_subsup_stack(st: &mut EngineState, input: SubSupStackInput) -> Result<(), Abort> {
     let mut p = input.p;
-    let mut sub_kern;
     let mut sup_kern = Scaled::ZERO;
     let attachment = maybe_attach_script_kern(
         st,
@@ -185,24 +171,18 @@ fn finish_subsup_stack(st: &mut EngineState, input: SubSupStackInput) -> Result<
         input.shift_down,
     )?;
     p = attachment.p;
-    sub_kern = attachment.kern;
-    if attachment.is_ot_math {
-        let sub_empty = st.mem[input.q].subscr.math_type == EMPTY;
-        if sub_empty {
-            let attachment = maybe_attach_script_kern(
-                st,
-                input.q,
-                p,
-                input.sup_f,
-                input.sup_g,
-                ScriptKind::Sup,
-                input.shift_up,
-            )?;
-            sup_kern = attachment.kern;
-        }
-    } else {
-        sup_kern = Scaled::ZERO;
-        sub_kern = Scaled::ZERO;
+    let sub_kern = attachment.kern;
+    if st.mem[input.q].subscr.math_type == EMPTY {
+        let attachment = maybe_attach_script_kern(
+            st,
+            input.q,
+            p,
+            input.sup_f,
+            input.sup_g,
+            ScriptKind::Sup,
+            input.shift_up,
+        )?;
+        sup_kern = attachment.kern;
     }
 
     let kern_width =
