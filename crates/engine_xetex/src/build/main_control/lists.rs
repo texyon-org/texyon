@@ -616,11 +616,11 @@ pub(super) fn make_mark(st: &mut EngineState, marks: bool) -> Result<(), Abort> 
     } else {
         0
     };
-    scan_toks(st, false, true)?;
+    let text = scan_toks(st, false, true)?;
     let mark = NodePtr::<MarkNode>::alloc(&mut st.mem)?;
     let node = &mut st.mem[mark];
     node.mark_class = c;
-    node.mark_ptr = st.scanner.def_ref;
+    node.mark_ptr = text;
     st.input.cur_list.tail_append(&mut st.mem, mark);
     Ok(())
 }

@@ -547,13 +547,11 @@ pub(super) fn prefixed_command(st: &mut EngineState) -> Result<(), Abort> {
                 global = true;
             }
             let p = get_r_token(st)?;
-            scan_toks(st, true, expand)?;
+            let body = scan_toks(st, true, expand)?;
             if protected {
-                st.mem
-                    .tokens
-                    .prepend(st.scanner.def_ref, Token::PROTECTED)?;
+                st.mem.tokens.prepend(body, Token::PROTECTED)?;
             }
-            let m = Command::call(st.scanner.def_ref, long, outer);
+            let m = Command::call(body, long, outer);
             eqtb::define(st, global, p, m)?;
         }
         Command::Let { future } => {

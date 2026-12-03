@@ -27,8 +27,7 @@ fn special_out(st: &mut EngineState, special: NodePtr<WriteNode>, late: bool) ->
     st.shipout.doing_special = true;
     let old_setting = st.shipout.selector;
     let list = if late {
-        expand_write_tokens(st, st.mem[special].tokens)?;
-        st.scanner.def_ref
+        expand_write_tokens(st, st.mem[special].tokens)?
     } else {
         st.mem[special].tokens
     };
@@ -58,7 +57,7 @@ impl EqtbState {
     }
 }
 
-fn expand_write_tokens(st: &mut EngineState, tokens: TokenList) -> Result<(), Abort> {
+fn expand_write_tokens(st: &mut EngineState, tokens: TokenList) -> Result<TokenList, Abort> {
     let close = st.mem.tokens.single(Token::right_brace(b'}'))?;
     st.mem
         .tokens
@@ -71,7 +70,7 @@ fn expand_write_tokens(st: &mut EngineState, tokens: TokenList) -> Result<(), Ab
     let old_mode = st.input.cur_list.mode;
     st.input.cur_list.mode = Mode::None;
     st.scanner.cur_cs = st.shipout.write_loc;
-    scan_toks(st, false, true)?;
+    let expanded = scan_toks(st, false, true)?;
     st.input.cur_list.mode = old_mode;
     get_token(st)?;
     if st.scanner.cur_tok != Token::from_cs(Frozen::EndWrite.cs()) {
@@ -90,11 +89,12 @@ fn expand_write_tokens(st: &mut EngineState, tokens: TokenList) -> Result<(), Ab
             }
         }
     }
-    end_token_list(st)
+    end_token_list(st)?;
+    Ok(expanded)
 }
 
 fn write_out(st: &mut EngineState, write: NodePtr<WriteNode>) -> Result<(), Abort> {
-    expand_write_tokens(st, st.mem[write].tokens)?;
+    let text = expand_write_tokens(st, st.mem[write].tokens)?;
 
     let old_setting = st.shipout.selector;
     let j = st.mem[write].stream;
@@ -114,13 +114,12 @@ fn write_out(st: &mut EngineState, write: NodePtr<WriteNode>) -> Result<(), Abor
     if to_transcript {
         begin_capture(st, DiagnosticKind::Written);
     }
-    let def_ref = st.scanner.def_ref;
-    token_show(st, def_ref);
+    token_show(st, text);
     if to_transcript {
         end_capture(st);
     }
     print_ln(st);
-    st.mem.tokens.flush(def_ref);
+    st.mem.tokens.flush(text);
 
     if j == 18 {
         st.shipout.selector = st.eqtb.log_selector();

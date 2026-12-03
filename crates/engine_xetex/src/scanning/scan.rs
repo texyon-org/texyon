@@ -6,7 +6,7 @@ use crate::base::command::{Command, Usv};
 use crate::base::consts::{ACTIVE_MATH_CHAR, BIGGEST_USV, MATH_CHAR, NUMBER_MATH_FAMILIES};
 use crate::base::mode::ModeName;
 use crate::base::params::IntPar;
-use crate::base::token::{Token, TokenList};
+use crate::base::token::Token;
 use crate::base::units::{FontId, MemPtr, NodeType, Scaled};
 use crate::build::main_control::{BoxContext, SavedAlign, push_math};
 use crate::build::packaging::{CurMarks, MarkClasses, PackSpec};
@@ -383,7 +383,6 @@ pub(crate) struct ScannerState {
     pub used_tectonic_coda_tokens: bool,
     pub scanner_status: ScannerStatus,
     pub warning_index: Option<CsId>,
-    pub def_ref: TokenList,
     pub long_state: Cmd,
     pub align_state: i32,
     pub expand_depth: i32,

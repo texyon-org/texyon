@@ -45,7 +45,6 @@ pub(crate) fn append_src_special(st: &mut EngineState) -> Result<(), Abort> {
     let d = st.mem.tokens.begin()?;
     st.mem.str_toks_cat(&mut st.strings, b, None, &d)?;
     let d = st.mem.tokens.finish(d)?;
-    st.scanner.def_ref = d;
     st.mem[w].tokens = d;
     remember_source_info(st, fname, st.mem.line);
     Ok(())
@@ -127,8 +126,7 @@ fn io_whatsit(st: &mut EngineState, code: ExtensionCode) -> Result<NodePtr<Whats
             let w = append_whatsit::<WriteNode>(st, WhatsitSubtype::Write)?;
             st.mem[w].stream = scan_write_stream(st, false)?;
             st.scanner.cur_cs = k;
-            scan_toks(st, false, false)?;
-            st.mem[w].tokens = st.scanner.def_ref;
+            st.mem[w].tokens = scan_toks(st, false, false)?;
             w.whatsit()
         }
         _ => {
@@ -156,8 +154,7 @@ pub(crate) fn do_extension(st: &mut EngineState, code: ExtensionCode) -> Result<
             };
             let w = append_whatsit::<WriteNode>(st, subtype)?;
             st.mem[w].stream = TEX_NULL;
-            scan_toks(st, false, !late)?;
-            st.mem[w].tokens = st.scanner.def_ref;
+            st.mem[w].tokens = scan_toks(st, false, !late)?;
         }
 
         ExtensionCode::Immediate => {

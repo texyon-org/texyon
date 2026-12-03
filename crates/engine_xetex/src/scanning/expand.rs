@@ -369,7 +369,6 @@ fn scan_int_or_dimen(st: &mut EngineState, this_if: IfCode) -> Result<i32, Abort
 struct SavedScan {
     status: ScannerStatus,
     warning_index: Option<CsId>,
-    def_ref: TokenList,
     pending_str: bool,
 }
 
@@ -378,7 +377,6 @@ fn save_scan(st: &mut EngineState) -> Result<SavedScan, Abort> {
     let saved = SavedScan {
         status: st.scanner.scanner_status,
         warning_index: st.scanner.warning_index,
-        def_ref: st.scanner.def_ref,
         pending_str: st.strings.cur_string_start() < st.strings.pool_ptr,
     };
     if saved.pending_str {
@@ -388,7 +386,6 @@ fn save_scan(st: &mut EngineState) -> Result<SavedScan, Abort> {
 }
 
 fn restore_scan(st: &mut EngineState, saved: &SavedScan) {
-    st.scanner.def_ref = saved.def_ref;
     st.scanner.warning_index = saved.warning_index;
     st.scanner.scanner_status = saved.status;
 }
@@ -400,7 +397,7 @@ fn unseal_pending_str(st: &mut EngineState, saved: &SavedScan) {
 }
 
 fn scan_text_to_string(st: &mut EngineState, saved: &SavedScan) -> Result<StrNumber, Abort> {
-    scan_pdf_ext_toks(st)?;
+    let list = scan_pdf_ext_toks(st)?;
     if st.shipout.selector == Selector::NewString {
         return Err(Abort::PdfError(&[
             "tokens",
@@ -409,12 +406,12 @@ fn scan_text_to_string(st: &mut EngineState, saved: &SavedScan) -> Result<StrNum
     }
     let old_selector = st.shipout.selector;
     st.shipout.selector = Selector::NewString;
-    let text = st.mem.tokens.cursor(st.scanner.def_ref);
+    let text = st.mem.tokens.cursor(list);
     let limit = st.strings.pool_size - st.strings.pool_ptr;
     show_token_list(st, text, TokCursor::END, limit);
     st.shipout.selector = old_selector;
     let s = st.strings.make_string()?;
-    st.mem.tokens.delete_ref(st.scanner.def_ref);
+    st.mem.tokens.delete_ref(list);
     restore_scan(st, saved);
     Ok(s)
 }
@@ -520,11 +517,9 @@ fn conv_toks(st: &mut EngineState, c: ConvertCode) -> Result<(), Abort> {
         ConvertCode::FontName => fnt = scan_font_ident(st)?,
         ConvertCode::Expanded => {
             let saved = save_scan(st)?;
-            scan_pdf_ext_toks(st)?;
-            st.scanner.warning_index = saved.warning_index;
-            st.scanner.scanner_status = saved.status;
-            begin_token_list(st, st.scanner.def_ref, TokenType::Inserted)?;
-            st.scanner.def_ref = saved.def_ref;
+            let list = scan_pdf_ext_toks(st)?;
+            restore_scan(st, &saved);
+            begin_token_list(st, list, TokenType::Inserted)?;
             unseal_pending_str(st, &saved);
             return Ok(());
         }

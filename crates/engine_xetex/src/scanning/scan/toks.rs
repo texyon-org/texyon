@@ -204,9 +204,7 @@ pub(crate) fn read_toks(
 
     st.scanner.scanner_status = ScannerStatus::Normal;
     st.scanner.align_state = s;
-    let list = st.mem.tokens.finish(b)?;
-    st.scanner.def_ref = list;
-    Ok(list)
+    st.mem.tokens.finish(b)
 }
 
 fn tokens_to_string(st: &mut EngineState, list: TokenList) -> Result<StrNumber, Abort> {
@@ -423,9 +421,7 @@ pub(crate) fn scan_toks(
     if hash_brace != Token::ZERO {
         st.mem.tokens.push(&b, hash_brace)?;
     }
-    let list = st.mem.tokens.finish(b)?;
-    st.scanner.def_ref = list;
-    Ok(list)
+    st.mem.tokens.finish(b)
 }
 
 pub(crate) fn pseudo_start(st: &mut EngineState) -> Result<(), Abort> {
@@ -536,15 +532,14 @@ fn scan_general_text(st: &mut EngineState) -> Result<TokenList, Abort> {
     st.mem.tokens.finish(b)
 }
 
-pub(crate) fn scan_pdf_ext_toks(st: &mut EngineState) -> Result<(), Abort> {
-    scan_toks(st, false, true)?;
-    Ok(())
+pub(crate) fn scan_pdf_ext_toks(st: &mut EngineState) -> Result<TokenList, Abort> {
+    scan_toks(st, false, true)
 }
 
 fn scan_toks_to_string(st: &mut EngineState) -> Result<StrNumber, Abort> {
-    scan_toks(st, false, true)?;
-    let s = tokens_to_string(st, st.scanner.def_ref)?;
-    st.mem.tokens.delete_ref(st.scanner.def_ref);
+    let list = scan_toks(st, false, true)?;
+    let s = tokens_to_string(st, list)?;
+    st.mem.tokens.delete_ref(list);
     Ok(s)
 }
 

@@ -865,22 +865,20 @@ pub(crate) fn scan_name_path(st: &mut EngineState) -> Result<Vec<u8>, Abort> {
 
 fn scan_file_name_braced(st: &mut EngineState) -> Result<NameScan, Abort> {
     let save_scanner_status = st.scanner.scanner_status;
-    let save_def_ref = st.scanner.def_ref;
     let save_cur_cs = st.scanner.cur_cs;
 
     st.scanner.cur_cs = st.scanner.warning_index;
-    scan_toks(st, false, true)?;
+    let list = scan_toks(st, false, true)?;
 
     st.shipout.old_setting = st.shipout.selector;
     st.shipout.selector = Selector::NewString;
-    let arg = st.mem.tokens.cursor(st.scanner.def_ref);
+    let arg = st.mem.tokens.cursor(list);
     let l = st.strings.pool_size - st.strings.pool_ptr;
     show_token_list(st, arg, TokCursor::END, l);
     st.shipout.selector = st.shipout.old_setting;
 
     let s = st.strings.make_string()?;
-    st.mem.tokens.delete_ref(st.scanner.def_ref);
-    st.scanner.def_ref = save_def_ref;
+    st.mem.tokens.delete_ref(list);
     st.scanner.cur_cs = save_cur_cs;
     st.scanner.scanner_status = save_scanner_status;
 
