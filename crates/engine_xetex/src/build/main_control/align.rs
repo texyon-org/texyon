@@ -4,7 +4,7 @@ use super::assign::do_assignments;
 use super::lists::{end_graf, normal_paragraph, off_save};
 use super::{CR_CODE, SPAN_CODE, append_list, begin_every};
 use crate::base::cmd::Cmd;
-use crate::base::codes::{ScannerStatus, ValueLevel};
+use crate::base::codes::ValueLevel;
 use crate::base::command::{Command, TabMarkCode};
 use crate::base::consts::{IGNORE_DEPTH, MAX_DIMEN};
 use crate::base::mode::{Mode, ModeName};
@@ -25,6 +25,7 @@ use crate::print::Esc;
 use crate::print::errors::{Abort, OrConfusion, back_error, error, ins_error};
 use crate::scanning::expand::expand;
 use crate::scanning::input::{InputState, TOKEN_LIST, TokenType, back_input, begin_token_list};
+use crate::scanning::scan::ScannerStatus;
 use crate::scanning::scan::{
     get_token, get_x_or_protected, scan_glue, scan_left_brace, scan_optional_equals, scan_spec,
 };

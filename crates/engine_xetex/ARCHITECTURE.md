@@ -120,7 +120,7 @@ State and memory:
   `BoxDimenCode`, `ShowCode`, `InputCode`, `PageIntCode`, `TheCode`,
   `MarkCode`, `MathCharNumCode`, `DelimNumCode`, `MathAccentCode`,
   `RadicalCode`) and other small code sets (`ValueLevel` for
-  `CurVal` levels and sparse-array types, `ScannerStatus`). `cur_mark` is
+  `CurVal` levels and sparse-array types). `cur_mark` is
   indexed by `MarkCode` and `sa_root` by `ValueLevel`. `code_enum!`
   gives each `from_raw` (a jump table) and `raw`, and `name()` where the
   variants are primitives, which `tables/primitives.rs` and `print_cmd_chr` share.

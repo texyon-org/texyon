@@ -7,7 +7,7 @@ use super::internal::{CurVal, scan_something_internal};
 use super::next::{get_next, get_token, get_x_token, x_token};
 use super::scan_left_brace;
 use crate::base::cmd::Cmd;
-use crate::base::codes::{ScannerStatus, TheCode, ValueLevel};
+use crate::base::codes::{TheCode, ValueLevel};
 use crate::base::command::{Command, RelaxCode};
 use crate::base::consts::{CLOSED, JUST_OPEN, NORMAL};
 use crate::base::params::IntPar;
@@ -23,6 +23,7 @@ use crate::print::{
 };
 use crate::scanning::expand::expand;
 use crate::scanning::input::{InputName, NEW_LINE, begin_file_reading, end_file_reading};
+use crate::scanning::scan::ScannerStatus;
 use crate::state::EngineState;
 use crate::tables::cs::CsId;
 use crate::tables::string_pool::StringsState;

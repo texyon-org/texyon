@@ -1,7 +1,7 @@
 //! The main control loop and its command dispatch.
 
 use crate::base::cmd::Cmd;
-use crate::base::codes::{LeaderCode, ScannerStatus, SkipCode, ValignCode};
+use crate::base::codes::{LeaderCode, SkipCode, ValignCode};
 use crate::base::command::Command;
 use crate::base::consts::IGNORE_DEPTH;
 use crate::base::mode::ListKind::{Horizontal, Math, Vertical};
@@ -22,6 +22,7 @@ use crate::preview::session::{capture_command_fence, capture_prefetch_fence};
 use crate::print::errors::{Abort, OrConfusion, cs_error, privileged, report_illegal_case};
 use crate::print::{issue_message, show_cur_cmd_chr, show_whatever};
 use crate::scanning::input::{TokenType, back_input, begin_token_list};
+use crate::scanning::scan::ScannerStatus;
 use crate::scanning::scan::{
     eTeX_enabled, get_next, get_token, get_x_token, insert_dollar_sign, math_code_from_tex,
     scan_char_num, scan_delim_num, scan_dimen, scan_math, scan_math_char_num, scan_rule_spec,

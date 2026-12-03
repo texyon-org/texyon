@@ -5,7 +5,7 @@ use std::panic::AssertUnwindSafe;
 use std::{iter, mem, panic};
 
 use crate::base::cmd::Cmd;
-use crate::base::codes::{BoxCode, FiOrElseCode, IfTest, MarkCode, ScannerStatus};
+use crate::base::codes::{BoxCode, FiOrElseCode, IfTest, MarkCode};
 use crate::base::command::Command;
 use crate::base::consts::{
     BIGGEST_CHAR, BIGGEST_LANG, CLOSED, EMPTY_STRING, FONT_BASE, HISTORY_FATAL_ERROR,
@@ -50,6 +50,7 @@ use crate::scanning::input::{
     end_file_reading, end_token_list,
 };
 use crate::scanning::pgfmath::KnownCs;
+use crate::scanning::scan::ScannerStatus;
 use crate::scanning::scan::{set_class, set_family};
 use crate::shipout::initialize_shipout_variables;
 use crate::shipout::pic::forget_probed_pdfs;

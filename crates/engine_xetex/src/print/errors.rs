@@ -4,7 +4,6 @@ use super::{
     print_err, print_error_prefix, print_int, print_ln, print_nl, show_box, show_context,
     show_tokens, token_show,
 };
-use crate::base::codes::ScannerStatus;
 use crate::base::command::Command;
 use crate::base::consts::{
     HISTORY_ERROR_ISSUED, HISTORY_FATAL_ERROR, MAIN_MEMORY_WORDS, NULL_FONT,
@@ -17,6 +16,7 @@ use crate::files::engine_io::set_error_message;
 use crate::files::io::{FileName, close_files_and_terminate, open_log_file};
 use crate::memory::node::link_of;
 use crate::scanning::input::{TokenType, back_input};
+use crate::scanning::scan::ScannerStatus;
 use crate::state::EngineState;
 use crate::tables::eqtb::EqtbState;
 
@@ -606,7 +606,7 @@ pub(crate) fn box_error(
 pub(crate) fn runaway(st: &mut EngineState) {
     let msg = match st.scanner.scanner_status {
         ScannerStatus::Defining => "Runaway definition",
-        ScannerStatus::Matching => "Runaway argument",
+        ScannerStatus::Matching(_) => "Runaway argument",
         ScannerStatus::Aligning => "Runaway preamble",
         ScannerStatus::Absorbing => "Runaway text",
         _ => return,

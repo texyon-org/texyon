@@ -3,9 +3,7 @@
 use std::cmp::Ordering;
 
 use crate::base::cmd::Cmd;
-use crate::base::codes::{
-    ConvertCode, FiOrElseCode, IfCode, IfTest, InputCode, ScannerStatus, TheCode,
-};
+use crate::base::codes::{ConvertCode, FiOrElseCode, IfCode, IfTest, InputCode, TheCode};
 use crate::base::command::{Command, RelaxCode};
 use crate::base::consts::{BIGGEST_USV, CLOSED, NULL_FONT, TOO_BIG_USV};
 use crate::base::params::{GluePar, IntPar};
@@ -32,10 +30,10 @@ use crate::scanning::input::{
 };
 use crate::scanning::pgfmath::{native_macro, redirect};
 use crate::scanning::scan::{
-    compare_strings, copy_delimited_tokens, copy_group_tokens, fetch_box, get_next, get_token,
-    get_x_non_blank, get_x_token, pass_text, pseudo_start, scan_dimen, scan_font_ident,
-    scan_four_bit_int_or_18, scan_int, scan_keyword, scan_pdf_ext_toks, scan_register_num,
-    scan_usv_num, the_toks,
+    ParInArgument, ScannerStatus, compare_strings, copy_delimited_tokens, copy_group_tokens,
+    fetch_box, get_next, get_token, get_x_non_blank, get_x_token, pass_text, pseudo_start,
+    scan_dimen, scan_font_ident, scan_four_bit_int_or_18, scan_int, scan_keyword,
+    scan_pdf_ext_toks, scan_register_num, scan_usv_num, the_toks,
 };
 use crate::state::EngineState;
 use crate::tables::cs::{CsId, CsKind, Frozen};
@@ -909,7 +907,7 @@ fn runaway_par_in_argument(
     arg: Build,
     unbalance: i32,
 ) -> Result<(), Abort> {
-    if st.scanner.long_state == Cmd::Call {
+    if st.scanner.scanner_status == ScannerStatus::Matching(ParInArgument::Runaway) {
         runaway(st);
         back_error(
             st,
@@ -935,7 +933,7 @@ fn runaway_par_in_argument(
 fn extra_right_brace_in_argument(st: &mut EngineState) -> Result<(), Abort> {
     back_input(st)?;
     st.scanner.align_state += 1;
-    st.scanner.long_state = Cmd::Call;
+    st.scanner.scanner_status = ScannerStatus::Matching(ParInArgument::Runaway);
     st.scanner.cur_tok = st.input.par_token;
     ins_error(
         st,
@@ -1023,10 +1021,13 @@ pub(crate) fn macro_call(st: &mut EngineState) -> Result<(), Abort> {
 
     'exit: {
         if tok(st, r) != Token::END_MATCH {
-            st.scanner.scanner_status = ScannerStatus::Matching;
+            let par = if st.eqtb.meaning(name).cmd().is_long_call() {
+                ParInArgument::Allowed
+            } else {
+                ParInArgument::Runaway
+            };
+            st.scanner.scanner_status = ScannerStatus::Matching(par);
             let mut unbalance: i32 = 0;
-            st.scanner.long_state = st.eqtb.meaning(name).cmd();
-            st.scanner.long_state = st.scanner.long_state.without_outer();
 
             loop {
                 let arg = st.mem.tokens.begin()?;
@@ -1107,7 +1108,7 @@ pub(crate) fn macro_call(st: &mut EngineState) -> Result<(), Abort> {
                     }
 
                     if st.scanner.cur_tok == st.input.par_token
-                        && st.scanner.long_state != Cmd::LongCall
+                        && st.scanner.scanner_status.par_ends_argument()
                     {
                         runaway_par_in_argument(st, built, arg, unbalance)?;
                         break 'exit;
@@ -1128,7 +1129,7 @@ pub(crate) fn macro_call(st: &mut EngineState) -> Result<(), Abort> {
                             get_token(st)?;
 
                             if st.scanner.cur_tok == st.input.par_token
-                                && st.scanner.long_state != Cmd::LongCall
+                                && st.scanner.scanner_status.par_ends_argument()
                             {
                                 runaway_par_in_argument(st, built, arg, unbalance)?;
                                 break 'exit;

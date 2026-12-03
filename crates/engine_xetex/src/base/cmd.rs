@@ -186,14 +186,6 @@ impl Cmd {
         matches!(self, Cmd::OuterCall | Cmd::LongOuterCall)
     }
 
-    pub(crate) const fn without_outer(self) -> Cmd {
-        match self {
-            Cmd::OuterCall => Cmd::Call,
-            Cmd::LongOuterCall => Cmd::LongCall,
-            other => other,
-        }
-    }
-
     pub(crate) fn is_prefixed(self) -> bool {
         self > Cmd::MAX_NON_PREFIXED_COMMAND && self <= Cmd::MAX_PREFIXED_COMMAND
     }

@@ -3,7 +3,7 @@
 use super::Command;
 use super::toks::finish_line;
 use crate::base::cmd::Cmd;
-use crate::base::codes::{FiOrElseCode, ScannerStatus};
+use crate::base::codes::FiOrElseCode;
 use crate::base::command::{RelaxCode, Usv};
 use crate::base::consts::BIGGEST_USV;
 use crate::base::mode::Mode;
@@ -20,6 +20,7 @@ use crate::scanning::input::{
     InputClusterState, InputName, MID_LINE, NEW_LINE, SKIP_BLANKS, TOKEN_LIST, TokenType,
     begin_argument, begin_token_list, end_file_reading, end_token_list, pseudo_input,
 };
+use crate::scanning::scan::{ParInArgument, ScannerStatus};
 use crate::state::EngineState;
 use crate::tables::cs::{CsId, Frozen};
 
@@ -76,7 +77,7 @@ fn check_outer_validity(st: &mut EngineState) -> Result<(), Abort> {
         st.scanner.cur = Command::Spacer(Usv::SPACE);
     }
 
-    let outcome = if st.scanner.scanner_status > ScannerStatus::Skipping {
+    let outcome = if st.scanner.scanner_status != ScannerStatus::Skipping {
         runaway(st);
         let what = if st.scanner.cur_cs.is_none() {
             "File ended"
@@ -86,14 +87,14 @@ fn check_outer_validity(st: &mut EngineState) -> Result<(), Abort> {
         };
 
         let closer = match st.scanner.scanner_status {
-            ScannerStatus::Matching => st.input.par_token,
+            ScannerStatus::Matching(_) => st.input.par_token,
             _ => Token::right_brace(b'}'),
         };
         let inserted = st.mem.tokens.single(closer)?;
         let scanning = match st.scanner.scanner_status {
             ScannerStatus::Defining => " while scanning definition",
-            ScannerStatus::Matching => {
-                st.scanner.long_state = Cmd::OuterCall;
+            ScannerStatus::Matching(_) => {
+                st.scanner.scanner_status = ScannerStatus::Matching(ParInArgument::Reported);
                 " while scanning use"
             }
             ScannerStatus::Aligning => {
@@ -708,7 +709,7 @@ fn plain_list_token(st: &EngineState, t: Token, stop_at_mac_param: bool) -> bool
         TokenKind::Cs(cs) => {
             let cmd = st.eqtb.meaning(cs).cmd();
             if cmd >= Cmd::OuterCall
-                || t == st.input.par_token && st.scanner.long_state != Cmd::LongCall
+                || t == st.input.par_token && st.scanner.scanner_status.par_ends_argument()
             {
                 return false;
             }

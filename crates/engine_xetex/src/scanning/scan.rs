@@ -1,7 +1,7 @@
 //! The tokenizer (`get_next`) and the scanning routines built on it.
 
 use crate::base::cmd::Cmd;
-use crate::base::codes::{DelimNumCode, FiOrElseCode, IfTest, MathCharNumCode, ScannerStatus};
+use crate::base::codes::{DelimNumCode, FiOrElseCode, IfTest, MathCharNumCode};
 use crate::base::command::{Command, Usv};
 use crate::base::consts::{ACTIVE_MATH_CHAR, BIGGEST_USV, MATH_CHAR, NUMBER_MATH_FAMILIES};
 use crate::base::mode::ModeName;
@@ -357,6 +357,40 @@ pub(crate) fn scan_left_brace(st: &mut EngineState) -> Result<(), Abort> {
     Ok(())
 }
 
+/// What a `\par` does in the argument being matched.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub(crate) enum ParInArgument {
+    /// A `\long` macro takes it as part of the argument.
+    Allowed,
+    /// It ends the call with a runaway argument error.
+    Runaway,
+    /// It ends the call quietly, because the error was already given.
+    Reported,
+}
+
+/// What the scanner is absorbing (`scanner_status`), for runaway and `\outer` checks.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+pub(crate) enum ScannerStatus {
+    #[default]
+    Normal,
+    Skipping,
+    Defining,
+    Matching(ParInArgument),
+    Aligning,
+    Absorbing,
+}
+
+impl ScannerStatus {
+    /// Whether a `\par` ends the argument being matched.
+    #[inline(always)]
+    pub(crate) fn par_ends_argument(self) -> bool {
+        matches!(
+            self,
+            Self::Matching(ParInArgument::Runaway | ParInArgument::Reported)
+        )
+    }
+}
+
 #[derive(Default, Clone)]
 pub(crate) struct ScannerState {
     /// Monotonic token-fetch clock used to order checkpoint fences.
@@ -383,7 +417,6 @@ pub(crate) struct ScannerState {
     pub used_tectonic_coda_tokens: bool,
     pub scanner_status: ScannerStatus,
     pub warning_index: Option<CsId>,
-    pub long_state: Cmd,
     pub align_state: i32,
     pub expand_depth: i32,
     /// The meaning of the token `get_next` read last.

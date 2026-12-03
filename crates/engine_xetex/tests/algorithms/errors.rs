@@ -67,3 +67,28 @@ fn dumping_inside_a_group_is_fatal() {
     assert_eq!(r.reports, ["!You can't dump inside a group"]);
     assert!(!r.log.contains("Beginning to dump"));
 }
+
+#[test]
+fn an_outer_macro_in_an_argument_is_reported_once() {
+    let r = run(r"\outer\def\o{}\def\a#1{}\a{\o}");
+    assert_eq!(
+        r.errors(),
+        [
+            r"Forbidden control sequence found while scanning use of \a.",
+            "Too many }'s."
+        ]
+    );
+}
+
+#[test]
+fn an_extra_brace_ends_a_long_argument_as_a_runaway() {
+    let r = run(r"\long\def\a#1{}\a}");
+    assert_eq!(
+        r.errors(),
+        [
+            r"Argument of \a has an extra }.",
+            r"Paragraph ended before \a was complete.",
+            "Too many }'s."
+        ]
+    );
+}
