@@ -86,7 +86,6 @@ fn clean_script_box(
     st: &mut EngineState,
     script_field: MathSlot,
     clean_style: MathStyle,
-    saved_font: FontId,
     adjustment: ScriptBoxAdjustment,
     style: MathStyle,
 ) -> Result<ScriptBoxPrep, Abort> {
@@ -104,7 +103,6 @@ fn clean_script_box(
             }
         }
     };
-    st.scanner.cur_f = saved_font;
     let w = st.mem[node].width + st.eqtb.dimen_par(DimenPar::ScriptSpace);
     st.mem[node].width = w;
     Ok(ScriptBoxPrep {
@@ -214,9 +212,7 @@ fn prepare_subscript(
 ) -> Result<PreparedScript, Abort> {
     let script_field = MathSlot::Subscr(q);
     let (glyph, font) = first_script_glyph(st, script_field, style)?;
-    let save_f = st.scanner.cur_f;
-    let clean_style = style.sub();
-    let prepared = clean_script_box(st, script_field, clean_style, save_f, adjustment, style)?;
+    let prepared = clean_script_box(st, script_field, style.sub(), adjustment, style)?;
     Ok(PreparedScript {
         box_node: prepared.box_node,
         glyph,
@@ -239,11 +235,10 @@ fn finish_subscript_only(
         shift: shift_down,
     } = prepare_subscript(st, q, ScriptBoxAdjustment::Sub1, shift_down, style)?;
 
-    let cur_f = st.scanner.cur_f;
     let box_depth = st.mem[x].height;
     let x_height = st.fonts.math_x_height(&st.eqtb, style.size());
-    let clr = if st.fonts.font_is_ot_math(cur_f) {
-        box_depth - st.fonts.get_ot_math_constant(cur_f, SUBSCRIPTTOPMAX)
+    let clr = if let Some(f) = st.fonts.ot_math_sy_font(&st.eqtb, style.size()) {
+        box_depth - st.fonts.get_ot_math_constant(f, SUBSCRIPTTOPMAX)
     } else {
         box_depth - (x_height * 4).abs() / 5
     };
@@ -263,23 +258,19 @@ fn prepare_superscript(
     style: MathStyle,
 ) -> Result<PreparedScript, Abort> {
     let (glyph, font) = first_script_glyph(st, MathSlot::Supscr(q), style)?;
-    let save_f = st.scanner.cur_f;
-    let clean_style = style.sup();
     let prepared = clean_script_box(
         st,
         MathSlot::Supscr(q),
-        clean_style,
-        save_f,
+        style.sup(),
         ScriptBoxAdjustment::Superscript,
         style,
     )?;
     shift_up = shift_up.max(prepared.shift);
 
-    let cur_f = st.scanner.cur_f;
     let box_height = st.mem[prepared.box_node].depth;
     let x_height = st.fonts.math_x_height(&st.eqtb, style.size());
-    let clr = if st.fonts.font_is_ot_math(cur_f) {
-        box_height + st.fonts.get_ot_math_constant(cur_f, SUPERSCRIPTBOTTOMMIN)
+    let clr = if let Some(f) = st.fonts.ot_math_sy_font(&st.eqtb, style.size()) {
+        box_height + st.fonts.get_ot_math_constant(f, SUPERSCRIPTBOTTOMMIN)
     } else {
         box_height + x_height.abs() / 4
     };
@@ -327,12 +318,12 @@ fn finish_superscript_branch(
     } = prepare_subscript(st, q, ScriptBoxAdjustment::Sub2, shift_down, style)?;
     shift_down = shift;
 
-    let cur_f = st.scanner.cur_f;
+    let ot = st.fonts.ot_math_sy_font(&st.eqtb, style.size());
     let x_height_node = st.mem[x].depth;
     let y_depth = st.mem[y].height;
     let default_rule_thickness = st.fonts.default_rule_thickness(&st.eqtb, style.size());
-    let mut clr = if st.fonts.font_is_ot_math(cur_f) {
-        st.fonts.get_ot_math_constant(cur_f, SUBSUPERSCRIPTGAPMIN)
+    let mut clr = if let Some(f) = ot {
+        st.fonts.get_ot_math_constant(f, SUBSUPERSCRIPTGAPMIN)
             - ((shift_up - x_height_node) - (y_depth - shift_down))
     } else {
         default_rule_thickness * 4 - ((shift_up - x_height_node) - (y_depth - shift_down))
@@ -341,12 +332,11 @@ fn finish_superscript_branch(
     let mut shift_up = shift_up;
     if clr > Scaled::ZERO {
         shift_down += clr;
-        let cur_f = st.scanner.cur_f;
         let x_height_node = st.mem[x].depth;
         let x_height = st.fonts.math_x_height(&st.eqtb, style.size());
-        clr = if st.fonts.font_is_ot_math(cur_f) {
+        clr = if let Some(f) = ot {
             st.fonts
-                .get_ot_math_constant(cur_f, SUPERSCRIPTBOTTOMMAXWITHSUBSCRIPT)
+                .get_ot_math_constant(f, SUPERSCRIPTBOTTOMMAXWITHSUBSCRIPT)
                 - (shift_up - x_height_node)
         } else {
             (x_height * 4).abs() / 5 - (shift_up - x_height_node)
@@ -433,7 +423,6 @@ fn first_script_glyph(
     let math_char = script_head.filter(|&h| st.mem[h].math_type == MATH_CHAR);
 
     if let Some(script_head) = math_char {
-        let save_f = st.scanner.cur_f;
         let fetched = fetch(st, script_head, this_math_style.size())?;
 
         let cur_f_after_fetch = fetched.f;
@@ -443,8 +432,6 @@ fn first_script_glyph(
             script_g = st.mem.get_native_glyph(script_c, 0);
             script_f = cur_f_after_fetch;
         }
-
-        st.scanner.cur_f = save_f;
     }
 
     Ok((script_g, script_f))

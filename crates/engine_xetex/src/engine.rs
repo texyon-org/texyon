@@ -296,7 +296,6 @@ fn initialize_more_variables(st: &mut EngineState) {
     st.scanner.cur_tail = None;
     st.scanner.cur_pre_head = None;
     st.scanner.cur_pre_tail = None;
-    st.scanner.cur_f = NULL_FONT;
     st.hyph.max_hyph_char = TOO_BIG_LANG;
 
     let hyph_len = st.hyph.hyph_size as usize + 1;

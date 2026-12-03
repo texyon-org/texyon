@@ -99,13 +99,18 @@ impl FontState {
             .is_some_and(|e| e.is_opentype_math_font())
     }
 
+    /// The family 2 font at `size_code`, if it is an OpenType math font.
+    #[inline]
+    fn ot_math_sy_font(&self, eqtb: &EqtbState, size_code: i32) -> Option<FontId> {
+        let f = eqtb.math_font(2 + size_code);
+        self.font_is_ot_math(f).then_some(f)
+    }
+
     #[inline]
     fn math_sy_param(&self, eqtb: &EqtbState, size_code: i32, param: i32) -> Scaled {
-        let f = eqtb.math_font(2 + size_code);
-        if self.font_is_ot_math(f) {
-            self.get_native_mathsy_param(f, param)
-        } else {
-            self.param(f, param)
+        match self.ot_math_sy_font(eqtb, size_code) {
+            Some(f) => self.get_native_mathsy_param(f, param),
+            None => self.param(eqtb.math_font(2 + size_code), param),
         }
     }
 

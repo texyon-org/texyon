@@ -1,7 +1,7 @@
 //! `mlist_to_hlist`: scripts, spacing, fractions and delimiters, set in
 //! Computer Modern.
 
-use crate::{MATH_FONTS, assert_lines, run};
+use crate::{MATH_FONTS, assert_lines, run, show_the};
 
 fn formula(math: &str) -> String {
     let r = run(&format!(
@@ -326,4 +326,45 @@ fn an_opentype_accent_over_a_tfm_character_takes_its_skew() {
     // cmmi10 kerns x against its skew character 127 by 0.27779pt.
     assert_lines(&r.boxes()[0], &accent("-0.49088"));
     assert_lines(&r.boxes()[1], &accent("-0.21309"));
+}
+
+const OT_MATH_FONTS: &str = r#"\font\mt="[latinmodern-math.otf]" at 10pt
+\font\ms="[latinmodern-math.otf]" at 7pt \font\mss="[latinmodern-math.otf]" at 5pt
+\font\big="[latinmodern-math.otf]" at 30pt
+\textfont1=\mt \scriptfont1=\ms \scriptscriptfont1=\mss
+\textfont2=\mt \scriptfont2=\ms \scriptscriptfont2=\mss
+\textfont3=\mt \scriptfont3=\ms \scriptscriptfont3=\mss
+\textfont4=\big \scriptfont4=\big \scriptscriptfont4=\big
+\def\R{\hbox{\vrule height4pt depth4pt width1pt}}
+\def\S{\hbox{\vrule height12pt width1pt}}
+\def\leak{\setbox9\hbox{$\fam4 a$}}"#;
+
+#[test]
+fn fraction_gaps_come_from_the_family_2_font() {
+    // TeX Live takes them from the last fetched character's font (upstream bug 27).
+    let shown = show_the(
+        &format!(
+            r"{OT_MATH_FONTS}
+\setbox0\hbox{{${{\R\over\R}}$}}\dimen1=\ht0
+\leak\setbox0\hbox{{${{\R\over\R}}$}}\dimen2=\ht0
+\setbox0\hbox{{${{\R\over\R\fam1 x}}$}}\dimen3=\ht0"
+        ),
+        &[r"\dimen1", r"\dimen2", r"\dimen3"],
+    );
+    assert_eq!(shown, ["11.09999pt", "11.09999pt", "11.09999pt"]);
+}
+
+#[test]
+fn script_gaps_come_from_the_family_2_font() {
+    // TeX Live takes them from the last fetched character's font (upstream bug 27).
+    let shown = show_the(
+        &format!(
+            r"{OT_MATH_FONTS}
+\setbox0\hbox{{$\R_{{\S}}$}}\dimen1=\dp0
+\setbox9\hbox{{$\fam1 a$}}\setbox0\hbox{{$\R_{{\S}}$}}\dimen2=\dp0
+\leak\setbox0\hbox{{$\R_{{\S}}$}}\dimen3=\dp0"
+        ),
+        &[r"\dimen1", r"\dimen2", r"\dimen3"],
+    );
+    assert_eq!(shown, ["8.56pt", "8.56pt", "8.56pt"]);
 }

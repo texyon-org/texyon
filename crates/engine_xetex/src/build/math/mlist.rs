@@ -27,7 +27,6 @@ use crate::memory::node::{
 };
 use crate::print::errors::{Abort, OrConfusion, error};
 use crate::print::{FamFont, char_warning};
-use crate::scanning::scan::ScannerState;
 use crate::state::EngineState;
 use crate::tables::eqtb::EqtbState;
 
@@ -193,13 +192,11 @@ impl MemState {
         &mut self,
         fonts: &FontState,
         eqtb: &EqtbState,
-        scanner: &mut ScannerState,
         a: MathSlot,
         size: i32,
     ) -> (Fetched, Option<FetchError>) {
         let fam = self[a].fam();
         let f = eqtb.math_font(fam + size);
-        scanner.cur_f = f;
         let c = self[a].full_char();
         let mut fetched = Fetched { f, c, i: None };
 
@@ -222,9 +219,9 @@ impl MemState {
     }
 }
 
-/// Look up math character `a`, reporting a missing font or character. Also sets `cur_f`.
+/// Look up math character `a`, reporting a missing font or character.
 pub(super) fn fetch(st: &mut EngineState, a: MathSlot, size: i32) -> Result<Fetched, Abort> {
-    let (fetched, failure) = st.mem.fetch(&st.fonts, &st.eqtb, &mut st.scanner, a, size);
+    let (fetched, failure) = st.mem.fetch(&st.fonts, &st.eqtb, a, size);
     match failure {
         None => {}
         Some(FetchError::UndefinedFont { size, fam, c }) => error(
@@ -426,7 +423,7 @@ fn make_fraction(
     }
 
     let cur_size = style.size();
-    let cur_f = st.scanner.cur_f;
+    let ot = st.fonts.ot_math_sy_font(&st.eqtb, cur_size);
     let (mut shift_up, mut shift_down) = if style < MathStyle::TEXT {
         (
             st.fonts.num1(&st.eqtb, cur_size),
@@ -445,12 +442,11 @@ fn make_fraction(
 
     let delta;
     if st.mem[q].thickness == Scaled::ZERO {
-        let clr = if st.fonts.font_is_ot_math(cur_f) {
+        let clr = if let Some(f) = ot {
             if style < MathStyle::TEXT {
-                st.fonts
-                    .get_ot_math_constant(cur_f, STACKDISPLAYSTYLEGAPMIN)
+                st.fonts.get_ot_math_constant(f, STACKDISPLAYSTYLEGAPMIN)
             } else {
-                st.fonts.get_ot_math_constant(cur_f, STACKGAPMIN)
+                st.fonts.get_ot_math_constant(f, STACKGAPMIN)
             }
         } else if style < MathStyle::TEXT {
             st.fonts.default_rule_thickness(&st.eqtb, cur_size) * 7
@@ -465,23 +461,21 @@ fn make_fraction(
         }
     } else {
         let axis_height = st.fonts.axis_height(&st.eqtb, cur_size);
-        let (delta1, delta2) = if st.fonts.font_is_ot_math(cur_f) {
+        let (delta1, delta2) = if let Some(f) = ot {
             delta = st.mem[q].thickness.half();
             let clr_num = if style < MathStyle::TEXT {
                 st.fonts
-                    .get_ot_math_constant(cur_f, FRACTIONNUMDISPLAYSTYLEGAPMIN)
+                    .get_ot_math_constant(f, FRACTIONNUMDISPLAYSTYLEGAPMIN)
             } else {
-                st.fonts
-                    .get_ot_math_constant(cur_f, FRACTIONNUMERATORGAPMIN)
+                st.fonts.get_ot_math_constant(f, FRACTIONNUMERATORGAPMIN)
             };
             let delta1 = clr_num - ((shift_up - st.mem[x].depth) - (axis_height + delta));
 
             let clr_den = if style < MathStyle::TEXT {
                 st.fonts
-                    .get_ot_math_constant(cur_f, FRACTIONDENOMDISPLAYSTYLEGAPMIN)
+                    .get_ot_math_constant(f, FRACTIONDENOMDISPLAYSTYLEGAPMIN)
             } else {
-                st.fonts
-                    .get_ot_math_constant(cur_f, FRACTIONDENOMINATORGAPMIN)
+                st.fonts.get_ot_math_constant(f, FRACTIONDENOMINATORGAPMIN)
             };
             let delta2 = clr_den - ((axis_height - delta) - (st.mem[z].height - shift_down));
             (delta1, delta2)
@@ -620,7 +614,6 @@ fn make_op(st: &mut EngineState, q: NodePtr<Noad>, style: MathStyle) -> Result<S
         mem.set_nucleus_box(q, x);
     }
 
-    let save_f = st.scanner.cur_f;
     if st.mem[q].limits() == LimitCode::Limits {
         let cs = style;
         let x = clean_box(st, st.mem[q].supscr, cs.sup())?;
@@ -650,8 +643,6 @@ fn make_op(st: &mut EngineState, q: NodePtr<Noad>, style: MathStyle) -> Result<S
         let node = &mut mem[v];
         node.height = height;
         node.depth = depth;
-        st.scanner.cur_f = save_f;
-
         if mem[q].supscr.math_type == EMPTY {
             x.free(mem);
             mem[v].list_ptr = y.ptr();

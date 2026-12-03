@@ -7,7 +7,7 @@ use crate::base::consts::{ACTIVE_MATH_CHAR, BIGGEST_USV, MATH_CHAR, NUMBER_MATH_
 use crate::base::mode::ModeName;
 use crate::base::params::IntPar;
 use crate::base::token::Token;
-use crate::base::units::{FontId, MemPtr, NodeType, Scaled};
+use crate::base::units::{MemPtr, NodeType, Scaled};
 use crate::build::main_control::{BoxContext, SavedAlign, push_math};
 use crate::build::packaging::{CurMarks, MarkClasses, PackSpec};
 use crate::memory::node::{BoxNode, MathSlot, NodePtr, RuleDimen, RuleNode, Stored};
@@ -394,6 +394,5 @@ pub(crate) struct ScannerState {
     pub mark_classes: MarkClasses,
     pub disc_ptr: [MemPtr; 4],
     pub after_token: Token,
-    pub cur_f: FontId,
     pub set_box_allowed: bool,
 }

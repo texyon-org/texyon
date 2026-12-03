@@ -401,3 +401,25 @@ otherwise.
 - **Fix:** start the line with `print_ln` and print the prefix with `print`.
 - **TeXyoN:** that fix (`print_ignored_err` in `print.rs`), test
   `an_ignored_vsplit_error_is_logged_on_a_line_of_its_own`. Not reported yet.
+
+## 27. Fraction and script gaps come from the last fetched character's font
+
+- **Where:** `make_fraction` (line 17979) and `make_scripts` (line 18367) read `cur_f`, which only
+  `fetch` (line 17502) sets.
+- **Bug:** both use `is_new_mathfont(cur_f)` and `get_ot_math_constant(cur_f, ...)` for the
+  minimum gaps (`fractionNumeratorGapMin`, `stackGapMin`, `subscriptTopMax`,
+  `superscriptBottomMin`, `subSuperscriptGapMin`, ...), but nothing sets `cur_f` for them. It
+  holds whichever math character was fetched last: the end of the denominator (at script size in
+  text style), a character from an earlier formula, or `null_font`, which picks TeX's TFM rules
+  in an OpenType math setup. The other fraction and script parameters (`num1`, `sub1`,
+  `axis_height`, ...) come from the family 2 font at the current size.
+- **Repro:** with Latin Modern Math at 10/7/5pt in families 1-3 and at 30pt in family 4, and `\R`
+  an 8pt-tall rule box, `\hbox{${\R\over\R}$}` is 11.1pt high, 11.9pt after
+  `\setbox9\hbox{$\fam4 a$}`, and 10.98pt when the denominator is `\R\fam1 x`. `$\R_{\S}$` with
+  `\S` a 12pt rule box is 8.4pt, 8.56pt or 5.4pt deep depending on the formula before it.
+  LuaTeX takes these gaps from per-style parameters and gives 11.1pt and 8.56pt every time.
+- **Fix:** read the constants, and decide between OpenType and TFM rules, from
+  `fam_fnt(2+cur_size)`.
+- **TeXyoN:** that fix (`ot_math_sy_font` in `build/math.rs`), tests
+  `fraction_gaps_come_from_the_family_2_font` and `script_gaps_come_from_the_family_2_font`. Not
+  reported yet.

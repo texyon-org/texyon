@@ -120,6 +120,12 @@ binary:
 Rust crates from crates.io are listed in `Cargo.lock` and keep their own
 licenses, almost all MIT or Apache-2.0.
 
+## Test fonts
+
+- **Latin Modern Math** (`tests/assets/latinmodern-math.otf`), GUST Font
+  License. Copyright 2012-2014 B. Jackowski, P. Strzelczyk and P. Pianowski
+  (on behalf of TeX users groups).
+
 ## TeX Live
 
 TeXyoN downloads TeX Live packages (classes, macros and fonts) when a document
