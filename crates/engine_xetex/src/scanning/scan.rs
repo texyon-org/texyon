@@ -369,15 +369,20 @@ pub(crate) enum ParInArgument {
 }
 
 /// What the scanner is absorbing (`scanner_status`), for runaway and `\outer` checks.
+///
+/// Each scan carries the control sequence it reports in errors (`warning_index`).
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
 pub(crate) enum ScannerStatus {
     #[default]
     Normal,
-    Skipping,
-    Defining,
-    Matching(ParInArgument),
-    Aligning,
-    Absorbing,
+    /// Skipping conditional text that started on `since_line`.
+    Skipping {
+        since_line: i32,
+    },
+    Defining(Option<CsId>),
+    Matching(CsId, ParInArgument),
+    Aligning(Option<CsId>),
+    Absorbing(Option<CsId>),
 }
 
 impl ScannerStatus {
@@ -386,7 +391,7 @@ impl ScannerStatus {
     pub(crate) fn par_ends_argument(self) -> bool {
         matches!(
             self,
-            Self::Matching(ParInArgument::Runaway | ParInArgument::Reported)
+            Self::Matching(_, ParInArgument::Runaway | ParInArgument::Reported)
         )
     }
 }
@@ -412,11 +417,9 @@ pub(crate) struct ScannerState {
     pub if_limit: Stored<FiOrElseCode>,
     pub cur_if: IfTest,
     pub if_line: i32,
-    pub skip_line: i32,
     pub is_in_csname: bool,
     pub used_tectonic_coda_tokens: bool,
     pub scanner_status: ScannerStatus,
-    pub warning_index: Option<CsId>,
     pub align_state: i32,
     pub expand_depth: i32,
     /// The meaning of the token `get_next` read last.

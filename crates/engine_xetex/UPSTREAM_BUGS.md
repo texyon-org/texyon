@@ -423,3 +423,17 @@ otherwise.
 - **TeXyoN:** that fix (`ot_math_sy_font` in `build/math.rs`), tests
   `fraction_gaps_come_from_the_family_2_font` and `script_gaps_come_from_the_family_2_font`. Not
   reported yet.
+
+## 28. A file name scanned inside a definition reports the wrong name in runaway errors
+
+- **Where:** web2c `tex.ch`, the `scan_file_name` change ("look for a left_brace when scanning a
+  file name"), which saves `warning_index` and sets it to `cur_cs`.
+- **Bug:** `warning_index` is only meant to remember the command for `scan_file_name_braced`, but
+  it is also the name runaway errors print for the current `scanner_status`. While the name is
+  scanned with `get_x_token` inside `\edef` or `\message`, the status still describes that scan
+  and the name now says `\input`.
+- **Repro:** `\outer\def\o{}\edef\x{\input \o}` gives "Forbidden control sequence found while
+  scanning definition of \input".
+- **Fix:** keep the command in a local variable, as the comment in `tex.ch` intends.
+- **TeXyoN:** each `ScannerStatus` variant carries its own name, so the error says `\x`. Test
+  `a_file_name_scanned_in_a_definition_reports_the_definition`. Not reported yet.

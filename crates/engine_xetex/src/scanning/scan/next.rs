@@ -77,7 +77,9 @@ fn check_outer_validity(st: &mut EngineState) -> Result<(), Abort> {
         st.scanner.cur = Command::Spacer(Usv::SPACE);
     }
 
-    let outcome = if st.scanner.scanner_status != ScannerStatus::Skipping {
+    let outcome = if let ScannerStatus::Skipping { since_line } = st.scanner.scanner_status {
+        incomplete_if(st, since_line)
+    } else {
         runaway(st);
         let what = if st.scanner.cur_cs.is_none() {
             "File ended"
@@ -87,32 +89,31 @@ fn check_outer_validity(st: &mut EngineState) -> Result<(), Abort> {
         };
 
         let closer = match st.scanner.scanner_status {
-            ScannerStatus::Matching(_) => st.input.par_token,
+            ScannerStatus::Matching(..) => st.input.par_token,
             _ => Token::right_brace(b'}'),
         };
         let inserted = st.mem.tokens.single(closer)?;
-        let scanning = match st.scanner.scanner_status {
-            ScannerStatus::Defining => " while scanning definition",
-            ScannerStatus::Matching(_) => {
-                st.scanner.scanner_status = ScannerStatus::Matching(ParInArgument::Reported);
-                " while scanning use"
+        let (scanning, name) = match st.scanner.scanner_status {
+            ScannerStatus::Defining(name) => (" while scanning definition", name),
+            ScannerStatus::Matching(name, _) => {
+                st.scanner.scanner_status = ScannerStatus::Matching(name, ParInArgument::Reported);
+                (" while scanning use", Some(name))
             }
-            ScannerStatus::Aligning => {
+            ScannerStatus::Aligning(name) => {
                 st.mem
                     .tokens
                     .prepend(inserted, Token::from_cs(Frozen::Cr.cs()))?;
                 st.scanner.align_state = -1_000_000;
-                " while scanning preamble"
+                (" while scanning preamble", name)
             }
-            ScannerStatus::Absorbing => " while scanning text",
-            _ => "",
+            ScannerStatus::Absorbing(name) => (" while scanning text", name),
+            ScannerStatus::Normal | ScannerStatus::Skipping { .. } => ("", None),
         };
 
         begin_token_list(st, inserted, TokenType::Inserted)?;
-        let macro_name = CsName(st.scanner.warning_index);
         error(
             st,
-            (what, scanning, " of ", macro_name),
+            (what, scanning, " of ", CsName(name)),
             &[
                 "I suspect you have forgotten a `}', causing me",
                 "to read past where you wanted me to stop.",
@@ -120,32 +121,35 @@ fn check_outer_validity(st: &mut EngineState) -> Result<(), Abort> {
                 "you'd better type `E' or `X' now and fix your file.",
             ],
         )
-    } else {
-        let message = (
-            "Incomplete ",
-            Command::IfTest(st.scanner.cur_if),
-            "; all text was ignored after line ",
-            st.scanner.skip_line,
-        );
-        let cause = if st.scanner.cur_cs.is_some() {
-            st.scanner.cur_cs = None;
-            "A forbidden control sequence occurred in skipped text."
-        } else {
-            "The file ended while I was skipping conditional text."
-        };
-        st.scanner.cur_tok = Token::from_cs(Frozen::Fi.cs());
-        ins_error(
-            st,
-            message,
-            &[
-                cause,
-                r"This kind of error happens when you say `\if...' and forget",
-                r"the matching `\fi'. I've inserted a `\fi'; this might work.",
-            ],
-        )
     };
     st.errors.deletions_allowed = true;
     outcome
+}
+
+#[cold]
+fn incomplete_if(st: &mut EngineState, since_line: i32) -> Result<(), Abort> {
+    let message = (
+        "Incomplete ",
+        Command::IfTest(st.scanner.cur_if),
+        "; all text was ignored after line ",
+        since_line,
+    );
+    let cause = if st.scanner.cur_cs.is_some() {
+        st.scanner.cur_cs = None;
+        "A forbidden control sequence occurred in skipped text."
+    } else {
+        "The file ended while I was skipping conditional text."
+    };
+    st.scanner.cur_tok = Token::from_cs(Frozen::Fi.cs());
+    ins_error(
+        st,
+        message,
+        &[
+            cause,
+            r"This kind of error happens when you say `\if...' and forget",
+            r"the matching `\fi'. I've inserted a `\fi'; this might work.",
+        ],
+    )
 }
 
 #[inline(always)]
@@ -591,7 +595,7 @@ fn get_next_slow(st: &mut EngineState) -> Result<(), Abort> {
             && st.scanner.cur.cmd() >= Cmd::TabMark
             && st.scanner.align_state == 0
         {
-            if st.scanner.scanner_status == ScannerStatus::Aligning
+            if matches!(st.scanner.scanner_status, ScannerStatus::Aligning(_))
                 || st.scanner.cur_align.is_none()
             {
                 return Err(Abort::Fatal(
@@ -670,9 +674,10 @@ pub(crate) fn get_x_token(st: &mut EngineState) -> Result<(), Abort> {
 
 pub(crate) fn pass_text(st: &mut EngineState) -> Result<(), Abort> {
     let save_scanner_status = st.scanner.scanner_status;
-    st.scanner.scanner_status = ScannerStatus::Skipping;
+    st.scanner.scanner_status = ScannerStatus::Skipping {
+        since_line: st.mem.line,
+    };
     let mut l: i32 = 0;
-    st.scanner.skip_line = st.mem.line;
 
     loop {
         get_next(st)?;

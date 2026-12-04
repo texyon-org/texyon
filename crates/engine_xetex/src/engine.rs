@@ -702,7 +702,6 @@ pub(crate) fn initialize_engine(
     st.fonts.gave_char_warning_help = false;
 
     st.scanner.scanner_status = ScannerStatus::Normal;
-    st.scanner.warning_index = None;
     st.input.first = BufPos::from_raw(1);
     st.input.cur_input.state = NEW_LINE;
     st.input.cur_input.start = BufPos::from_raw(1);

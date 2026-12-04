@@ -875,8 +875,7 @@ pub(super) fn init_align(st: &mut EngineState) -> Result<(), Abort> {
     ALIGN_HEAD.set_link(&mut st.mem, None);
     st.scanner.cur_align = Some(ALIGN_HEAD);
     st.scanner.cur_loop = None;
-    st.scanner.scanner_status = ScannerStatus::Aligning;
-    st.scanner.warning_index = save_cs_ptr;
+    st.scanner.scanner_status = ScannerStatus::Aligning(save_cs_ptr);
     st.scanner.align_state = -1_000_000;
 
     loop {

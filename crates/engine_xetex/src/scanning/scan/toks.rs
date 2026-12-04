@@ -103,8 +103,7 @@ pub(crate) fn read_toks(
     r: CsId,
     line: bool,
 ) -> Result<TokenList, Abort> {
-    st.scanner.scanner_status = ScannerStatus::Defining;
-    st.scanner.warning_index = Some(r);
+    st.scanner.scanner_status = ScannerStatus::Defining(Some(r));
     let b = st.mem.tokens.begin()?;
     st.mem.tokens.push(&b, Token::END_MATCH)?;
 
@@ -278,12 +277,12 @@ pub(crate) fn scan_toks(
     macro_def: bool,
     xpand: bool,
 ) -> Result<TokenList, Abort> {
-    if macro_def {
-        st.scanner.scanner_status = ScannerStatus::Defining;
+    let name = st.scanner.cur_cs;
+    st.scanner.scanner_status = if macro_def {
+        ScannerStatus::Defining(name)
     } else {
-        st.scanner.scanner_status = ScannerStatus::Absorbing;
-    }
-    st.scanner.warning_index = st.scanner.cur_cs;
+        ScannerStatus::Absorbing(name)
+    };
     let b = st.mem.tokens.begin()?;
     let mut hash_brace = Token::ZERO;
     let mut params: u8 = 0;
@@ -401,10 +400,7 @@ pub(crate) fn scan_toks(
                     } else {
                         back_error(
                             st,
-                            (
-                                "Illegal parameter number in definition of ",
-                                CsName(st.scanner.warning_index),
-                            ),
+                            ("Illegal parameter number in definition of ", CsName(name)),
                             &[
                                 "You meant to type ## instead of #, right?",
                                 "Or maybe a } was forgotten somewhere earlier, and things",
@@ -508,9 +504,7 @@ pub(crate) fn pseudo_start(st: &mut EngineState) -> Result<(), Abort> {
 }
 fn scan_general_text(st: &mut EngineState) -> Result<TokenList, Abort> {
     let saved_status = st.scanner.scanner_status;
-    let saved_warning_index = st.scanner.warning_index;
-    st.scanner.scanner_status = ScannerStatus::Absorbing;
-    st.scanner.warning_index = st.scanner.cur_cs;
+    st.scanner.scanner_status = ScannerStatus::Absorbing(st.scanner.cur_cs);
     let b = st.mem.tokens.begin()?;
     scan_left_brace(st)?;
     let mut unbalance: i32 = 1;
@@ -529,7 +523,6 @@ fn scan_general_text(st: &mut EngineState) -> Result<TokenList, Abort> {
         st.mem.tokens.push(&b, st.scanner.cur_tok)?;
     }
     st.scanner.scanner_status = saved_status;
-    st.scanner.warning_index = saved_warning_index;
     st.mem.tokens.finish(b)
 }
 

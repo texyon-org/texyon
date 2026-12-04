@@ -366,7 +366,6 @@ fn scan_int_or_dimen(st: &mut EngineState, this_if: IfCode) -> Result<i32, Abort
 
 struct SavedScan {
     status: ScannerStatus,
-    warning_index: Option<CsId>,
     pending_str: bool,
 }
 
@@ -374,7 +373,6 @@ struct SavedScan {
 fn save_scan(st: &mut EngineState) -> Result<SavedScan, Abort> {
     let saved = SavedScan {
         status: st.scanner.scanner_status,
-        warning_index: st.scanner.warning_index,
         pending_str: st.strings.cur_string_start() < st.strings.pool_ptr,
     };
     if saved.pending_str {
@@ -384,7 +382,6 @@ fn save_scan(st: &mut EngineState) -> Result<SavedScan, Abort> {
 }
 
 fn restore_scan(st: &mut EngineState, saved: &SavedScan) {
-    st.scanner.warning_index = saved.warning_index;
     st.scanner.scanner_status = saved.status;
 }
 
@@ -903,17 +900,18 @@ pub(crate) fn expand(st: &mut EngineState) -> Result<(), Abort> {
 #[cold]
 fn runaway_par_in_argument(
     st: &mut EngineState,
+    name: CsId,
     built: BuiltArgs,
     arg: Build,
     unbalance: i32,
 ) -> Result<(), Abort> {
-    if st.scanner.scanner_status == ScannerStatus::Matching(ParInArgument::Runaway) {
+    if st.scanner.scanner_status == ScannerStatus::Matching(name, ParInArgument::Runaway) {
         runaway(st);
         back_error(
             st,
             (
                 "Paragraph ended before ",
-                CsName(st.scanner.warning_index),
+                CsName(Some(name)),
                 " was complete",
             ),
             &[
@@ -930,18 +928,14 @@ fn runaway_par_in_argument(
 }
 
 #[cold]
-fn extra_right_brace_in_argument(st: &mut EngineState) -> Result<(), Abort> {
+fn extra_right_brace_in_argument(st: &mut EngineState, name: CsId) -> Result<(), Abort> {
     back_input(st)?;
     st.scanner.align_state += 1;
-    st.scanner.scanner_status = ScannerStatus::Matching(ParInArgument::Runaway);
+    st.scanner.scanner_status = ScannerStatus::Matching(name, ParInArgument::Runaway);
     st.scanner.cur_tok = st.input.par_token;
     ins_error(
         st,
-        (
-            "Argument of ",
-            CsName(st.scanner.warning_index),
-            " has an extra }",
-        ),
+        ("Argument of ", CsName(Some(name)), " has an extra }"),
         &[
             "I've run across a `}' that doesn't seem to match anything.",
             r"For example, `\def\a#1{...}' and `\a}' would produce",
@@ -954,7 +948,7 @@ fn extra_right_brace_in_argument(st: &mut EngineState) -> Result<(), Abort> {
 }
 
 #[cold]
-fn trace_macro_call(st: &mut EngineState, ref_count: TokenList) {
+fn trace_macro_call(st: &mut EngineState, name: CsId, ref_count: TokenList) {
     begin_diagnostic(st);
     let stack_levels = st.eqtb.int_par(IntPar::TracingStackLevels);
     if stack_levels > 0 {
@@ -964,16 +958,16 @@ fn trace_macro_call(st: &mut EngineState, ref_count: TokenList) {
             for _ in 0..st.input.input_depth() {
                 print_char(st, b'.');
             }
-            print_cs(st, st.scanner.warning_index);
+            print_cs(st, Some(name));
             token_show(st, ref_count);
         } else {
             print_char(st, b'~');
             print_char(st, b'~');
-            print_cs(st, st.scanner.warning_index);
+            print_cs(st, Some(name));
         }
     } else {
         print_ln(st);
-        print_cs(st, st.scanner.warning_index);
+        print_cs(st, Some(name));
         token_show(st, ref_count);
     }
     end_diagnostic(st, false);
@@ -1001,13 +995,11 @@ pub(crate) fn macro_call(st: &mut EngineState) -> Result<(), Abort> {
     }
     let name = st.scanner.cur_cs.or_confusion("macro_call")?;
     let save_scanner_status = st.scanner.scanner_status;
-    let save_warning_index = st.scanner.warning_index;
-    st.scanner.warning_index = Some(name);
     let body = st.scanner.cur.macro_body().or_confusion("macro_call")?;
     let mut r = st.mem.tokens.cursor(body);
 
     if st.eqtb.int_par(IntPar::TracingMacros) > 0 {
-        trace_macro_call(st, body);
+        trace_macro_call(st, name, body);
     }
 
     if st.mem.is_protected_macro(body) {
@@ -1026,7 +1018,7 @@ pub(crate) fn macro_call(st: &mut EngineState) -> Result<(), Abort> {
             } else {
                 ParInArgument::Runaway
             };
-            st.scanner.scanner_status = ScannerStatus::Matching(par);
+            st.scanner.scanner_status = ScannerStatus::Matching(name, par);
             let mut unbalance: i32 = 0;
 
             loop {
@@ -1065,7 +1057,7 @@ pub(crate) fn macro_call(st: &mut EngineState) -> Result<(), Abort> {
                                 st,
                                 (
                                     "Use of ",
-                                    CsName(st.scanner.warning_index),
+                                    CsName(Some(name)),
                                     " doesn't match its definition",
                                 ),
                                 &[
@@ -1110,13 +1102,13 @@ pub(crate) fn macro_call(st: &mut EngineState) -> Result<(), Abort> {
                     if st.scanner.cur_tok == st.input.par_token
                         && st.scanner.scanner_status.par_ends_argument()
                     {
-                        runaway_par_in_argument(st, built, arg, unbalance)?;
+                        runaway_par_in_argument(st, name, built, arg, unbalance)?;
                         break 'exit;
                     }
 
                     if st.scanner.cur_tok.is_brace() {
                         if !st.scanner.cur_tok.is_left_brace() {
-                            extra_right_brace_in_argument(st)?;
+                            extra_right_brace_in_argument(st, name)?;
                             continue 'continue_;
                         }
                         unbalance = 1;
@@ -1131,7 +1123,7 @@ pub(crate) fn macro_call(st: &mut EngineState) -> Result<(), Abort> {
                             if st.scanner.cur_tok == st.input.par_token
                                 && st.scanner.scanner_status.par_ends_argument()
                             {
-                                runaway_par_in_argument(st, built, arg, unbalance)?;
+                                runaway_par_in_argument(st, name, built, arg, unbalance)?;
                                 break 'exit;
                             }
 
@@ -1208,6 +1200,5 @@ pub(crate) fn macro_call(st: &mut EngineState) -> Result<(), Abort> {
     }
 
     st.scanner.scanner_status = save_scanner_status;
-    st.scanner.warning_index = save_warning_index;
     Ok(())
 }

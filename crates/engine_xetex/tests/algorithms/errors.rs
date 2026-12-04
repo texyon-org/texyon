@@ -92,3 +92,69 @@ fn an_extra_brace_ends_a_long_argument_as_a_runaway() {
         ]
     );
 }
+
+#[test]
+fn an_outer_macro_in_skipped_text_names_the_conditional_and_line() {
+    let r = run(r"\outer\def\o{}\iffalse \o\fi");
+    assert_eq!(
+        r.errors(),
+        [
+            r"Incomplete \iffalse; all text was ignored after line 5.",
+            r"Extra \fi."
+        ]
+    );
+}
+
+#[test]
+fn an_outer_macro_names_the_scan_it_interrupts() {
+    let cases: [(&str, &[&str]); 3] = [
+        (
+            r"\outer\def\o{}\def\d{\o}",
+            &[
+                r"Forbidden control sequence found while scanning definition of \d.",
+                "Too many }'s.",
+            ],
+        ),
+        (
+            r"\outer\def\o{}\message{\o}",
+            &[
+                r"Forbidden control sequence found while scanning text of \message.",
+                "Too many }'s.",
+            ],
+        ),
+        (
+            r"\outer\def\o{}\halign{#\o\cr}",
+            &[
+                r"Forbidden control sequence found while scanning preamble of \halign.",
+                r"Misplaced \cr.",
+                "Too many }'s.",
+            ],
+        ),
+    ];
+    for (src, expected) in cases {
+        assert_eq!(run(src).errors(), expected, "{src}");
+    }
+}
+
+#[test]
+fn a_file_name_scanned_in_a_definition_reports_the_definition() {
+    let r = run(r"\outer\def\o{}\edef\x{\input \o}");
+    assert_eq!(
+        r.errors(),
+        [
+            r"Forbidden control sequence found while scanning definition of \x.",
+            r"Forbidden control sequence found while scanning definition of \x.",
+            "I can't find file `}'.",
+            "Emergency stop.",
+        ]
+    );
+    let r = run(r"\outer\def\o{}\edef\x{\input{\o}}");
+    assert_eq!(
+        r.errors(),
+        [
+            r"Forbidden control sequence found while scanning text of \input.",
+            "I can't find file `\" \"'.",
+            "Emergency stop.",
+        ]
+    );
+}

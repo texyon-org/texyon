@@ -605,11 +605,11 @@ pub(crate) fn box_error(
 
 pub(crate) fn runaway(st: &mut EngineState) {
     let msg = match st.scanner.scanner_status {
-        ScannerStatus::Defining => "Runaway definition",
-        ScannerStatus::Matching(_) => "Runaway argument",
-        ScannerStatus::Aligning => "Runaway preamble",
-        ScannerStatus::Absorbing => "Runaway text",
-        _ => return,
+        ScannerStatus::Defining(_) => "Runaway definition",
+        ScannerStatus::Matching(..) => "Runaway argument",
+        ScannerStatus::Aligning(_) => "Runaway preamble",
+        ScannerStatus::Absorbing(_) => "Runaway text",
+        ScannerStatus::Normal | ScannerStatus::Skipping { .. } => return,
     };
     print_nl(st, msg);
     print_char(st, b'?');

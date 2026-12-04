@@ -32,6 +32,7 @@ use crate::scanning::scan::{
 use crate::shipout::synctex::{synctex_start_input, synctex_terminate};
 use crate::shipout::{close_write_stream, finalize_dvi_file};
 use crate::state::EngineState;
+use crate::tables::cs::CsId;
 use crate::tables::string_pool::StringsState;
 
 pub(crate) const AUTO: i32 = 0;
@@ -863,11 +864,11 @@ pub(crate) fn scan_name_path(st: &mut EngineState) -> Result<Vec<u8>, Abort> {
     Ok(scan_file_name(st)?.file.path(&st.strings))
 }
 
-fn scan_file_name_braced(st: &mut EngineState) -> Result<NameScan, Abort> {
+fn scan_file_name_braced(st: &mut EngineState, cmd_cs: Option<CsId>) -> Result<NameScan, Abort> {
     let save_scanner_status = st.scanner.scanner_status;
     let save_cur_cs = st.scanner.cur_cs;
 
-    st.scanner.cur_cs = st.scanner.warning_index;
+    st.scanner.cur_cs = cmd_cs;
     let list = scan_toks(st, false, true)?;
 
     st.shipout.old_setting = st.shipout.selector;
@@ -891,8 +892,7 @@ fn scan_file_name_braced(st: &mut EngineState) -> Result<NameScan, Abort> {
 }
 
 pub(crate) fn scan_file_name(st: &mut EngineState) -> Result<ScannedName, Abort> {
-    let save_warning_index = st.scanner.warning_index;
-    st.scanner.warning_index = st.scanner.cur_cs;
+    let cmd_cs = st.scanner.cur_cs;
 
     loop {
         get_x_token(st)?;
@@ -904,7 +904,7 @@ pub(crate) fn scan_file_name(st: &mut EngineState) -> Result<ScannedName, Abort>
     back_input(st)?;
 
     let scan = if st.scanner.cur.cmd() == Cmd::LeftBrace {
-        scan_file_name_braced(st)?
+        scan_file_name_braced(st, cmd_cs)?
     } else {
         st.scanner.name_in_progress = true;
         let mut scan = NameScan::begin_name(true);
@@ -937,7 +937,6 @@ pub(crate) fn scan_file_name(st: &mut EngineState) -> Result<ScannedName, Abort>
 
     let scanned = scan.end_name(st)?;
     st.scanner.name_in_progress = false;
-    st.scanner.warning_index = save_warning_index;
     Ok(scanned)
 }
 
