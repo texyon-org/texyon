@@ -1,0 +1,50 @@
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  extends: [
+    "config:recommended",
+    "schedule:monthly",
+    ":semanticCommitTypeAll(build)",
+  ],
+  semanticCommits: "enabled",
+  minimumReleaseAge: "3 days",
+  internalChecksFilter: "strict",
+  lockFileMaintenance: {
+    enabled: true,
+    schedule: ["* 0-3 * * 1"],
+  },
+  packageRules: [
+    {
+      description: "Semver-compatible crate updates come through lock file maintenance",
+      matchManagers: ["cargo"],
+      matchUpdateTypes: ["patch"],
+      matchCurrentVersion: "<1.0.0",
+      enabled: false,
+    },
+    {
+      description: "Semver-compatible crate updates come through lock file maintenance",
+      matchManagers: ["cargo"],
+      matchUpdateTypes: ["minor", "patch"],
+      matchCurrentVersion: ">=1.0.0",
+      enabled: false,
+    },
+    {
+      matchManagers: ["npm"],
+      rangeStrategy: "update-lockfile",
+    },
+    {
+      matchManagers: ["npm"],
+      matchUpdateTypes: ["minor", "patch"],
+      groupName: "npm",
+    },
+    {
+      matchManagers: ["github-actions"],
+      groupName: "github actions",
+    },
+    {
+      description: "Runner images and node versions are pinned on purpose",
+      matchManagers: ["github-actions"],
+      matchDepTypes: ["github-runner", "uses-with"],
+      enabled: false,
+    },
+  ],
+}
