@@ -205,7 +205,6 @@ impl<'a, P: ResourceProvider> Walker<'a, P> {
     fn unsupported(&mut self, name: &str) -> Result<(), RenderError> {
         self.state.ledger.record_unsupported(name);
         let page = self.page_mut()?;
-        page.complete = false;
         *page.unsupported.entry(name.into()).or_default() += 1;
         Ok(())
     }

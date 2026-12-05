@@ -15,7 +15,6 @@ pub(crate) struct PagePlan {
     pub(crate) links: Vec<Link>,
     pub(crate) destinations: Vec<Destination>,
     pub(crate) unsupported: UnsupportedSummary,
-    pub(crate) complete: bool,
 }
 
 #[derive(Clone)]

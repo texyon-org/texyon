@@ -358,7 +358,7 @@ mod tests {
 
     fn visual(byte: u8) -> Arc<PageVisual> {
         Arc::new(PageVisual {
-            fingerprint: PageFingerprint::Stable([byte; 32]),
+            fingerprint: PageFingerprint([byte; 32]),
             size_bp: [612.0, 792.0],
             links: Vec::new(),
             destinations: Vec::new(),
