@@ -48,7 +48,6 @@ impl<P: ResourceProvider> XdvEvents for Walker<'_, P> {
             links: Vec::new(),
             destinations: Vec::new(),
             unsupported: BTreeMap::new(),
-            complete: true,
         });
         self.state.pdf_graphics.reset_page();
         let (fill, line) = self.state.stack_colors;

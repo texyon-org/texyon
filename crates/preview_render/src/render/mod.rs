@@ -52,19 +52,9 @@ impl CoverageLedger {
 /// Unsupported constructs local to one page.
 pub type UnsupportedSummary = BTreeMap<String, u64>;
 
-/// Renderer-owned visual identity for one page.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PageFingerprint {
-    /// Complete canonical renderer meaning.
-    Stable([u8; 32]),
-    /// Incomplete meaning; intentionally unequal across analyses.
-    Uncertain {
-        /// Monotonic analysis identity.
-        analysis_id: u64,
-        /// Zero-based page index.
-        page_index: usize,
-    },
-}
+/// Renderer-owned visual identity for one page: a digest of everything the page draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PageFingerprint(pub [u8; 32]);
 
 /// Public analysis facts for one page.
 #[derive(Clone, Debug, PartialEq)]
@@ -77,7 +67,7 @@ pub struct PageVisual {
     pub links: Vec<Link>,
     /// Named spots on this page that a link can reach.
     pub destinations: Vec<Destination>,
-    /// Unsupported constructs that made this page conservative.
+    /// Unsupported constructs the page draws without.
     pub unsupported: UnsupportedSummary,
 }
 
@@ -166,7 +156,6 @@ impl WalkCache {
 /// Stateful renderer that retains only immutable resources and completed facts.
 pub struct HotRenderer<P> {
     provider: P,
-    next_analysis_id: u64,
     last_completed: Option<(Vec<Arc<PageVisual>>, CoverageLedger)>,
     fonts: FontArtifacts,
     cache: Option<WalkCache>,
@@ -177,7 +166,6 @@ impl<P: ResourceProvider> HotRenderer<P> {
     pub fn new(provider: P) -> Self {
         Self {
             provider,
-            next_analysis_id: 1,
             last_completed: None,
             fonts: FontArtifacts::default(),
             cache: None,
@@ -198,8 +186,6 @@ impl<P: ResourceProvider> HotRenderer<P> {
         xdv: Arc<[u8]>,
         page_offsets: &[u32],
     ) -> Result<Analysis, RenderError> {
-        let analysis_id = self.next_analysis_id;
-        self.next_analysis_id = self.next_analysis_id.wrapping_add(1).max(1);
         let magnification = preamble_magnification(&xdv)?;
         let (mut plans, mut pages, mut walker) = match self.resumption(&xdv, page_offsets) {
             Some(resumption) => {
@@ -231,17 +217,9 @@ impl<P: ResourceProvider> HotRenderer<P> {
         let first_fresh = plans.len();
         plans.reserve(walker.pages.len());
         pages.reserve(walker.pages.len());
-        for (page_index, plan) in (first_fresh..).zip(walker.pages) {
-            let fingerprint = if plan.complete {
-                PageFingerprint::Stable(page_digest(&plan))
-            } else {
-                PageFingerprint::Uncertain {
-                    analysis_id,
-                    page_index,
-                }
-            };
+        for plan in walker.pages {
             pages.push(Arc::new(PageVisual {
-                fingerprint,
+                fingerprint: PageFingerprint(page_digest(&plan)),
                 size_bp: [plan.width_bp, plan.height_bp],
                 links: plan.links.clone(),
                 destinations: plan.destinations.clone(),

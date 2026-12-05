@@ -269,23 +269,21 @@ fn styled_native_xdv() -> Arc<[u8]> {
 }
 
 #[test]
-fn real_xdv_is_analyzed_conservatively_without_classic_font_support() {
+fn real_xdv_without_its_tfm_reports_it_missing() {
     let mut renderer = HotRenderer::new(());
     let analysis = renderer.analyze(Arc::from(ONE_PAGE)).unwrap();
     assert_eq!(analysis.pages().len(), 1);
-    assert!(matches!(
-        analysis.pages()[0].fingerprint,
-        PageFingerprint::Uncertain { page_index: 0, .. }
-    ));
+    assert!(analysis.pages()[0].unsupported.contains_key("missing-tfm"));
     assert!(analysis.ledger().unsupported().contains_key("missing-tfm"));
 }
 
 #[test]
-fn uncertain_pages_never_compare_equal_across_analyses() {
+fn approximated_pages_keep_their_fingerprint_across_analyses() {
     let mut renderer = HotRenderer::new(());
     let first = renderer.analyze(Arc::from(ONE_PAGE)).unwrap();
     let second = renderer.analyze(Arc::from(ONE_PAGE)).unwrap();
-    assert_ne!(first.pages()[0].fingerprint, second.pages()[0].fingerprint);
+    assert!(!first.pages()[0].unsupported.is_empty());
+    assert_eq!(first.pages()[0].fingerprint, second.pages()[0].fingerprint);
 }
 
 #[test]
@@ -357,14 +355,8 @@ fn drawing_color_participates_in_a_stable_fingerprint() {
     let blue = renderer
         .analyze(rule_xdv("pdfcolorstack 0 set (0 0 1 rg)"))
         .unwrap();
-    assert!(matches!(
-        red.pages()[0].fingerprint,
-        PageFingerprint::Stable(_)
-    ));
-    assert!(matches!(
-        blue.pages()[0].fingerprint,
-        PageFingerprint::Stable(_)
-    ));
+    assert!(red.pages()[0].unsupported.is_empty());
+    assert!(blue.pages()[0].unsupported.is_empty());
     assert_ne!(red.pages()[0].fingerprint, blue.pages()[0].fingerprint);
 }
 
@@ -374,10 +366,7 @@ fn dvips_color_names_draw_like_their_cmyk_values() {
     let named = renderer.analyze(rule_xdv("color push  Red")).unwrap();
     let cmyk = renderer.analyze(rule_xdv("color cmyk 0 1 1 0")).unwrap();
     assert!(named.pages()[0].unsupported.is_empty());
-    assert!(matches!(
-        named.pages()[0].fingerprint,
-        PageFingerprint::Stable(_)
-    ));
+    assert!(named.pages()[0].unsupported.is_empty());
     assert_eq!(named.pages()[0].fingerprint, cmyk.pages()[0].fingerprint);
 }
 
@@ -394,10 +383,7 @@ fn pdf_code_fragments_form_a_stable_clipped_path_plan() {
             "Q",
         ]))
         .unwrap();
-    assert!(matches!(
-        analysis.pages()[0].fingerprint,
-        PageFingerprint::Stable(_)
-    ));
+    assert!(analysis.pages()[0].unsupported.is_empty());
     assert!(analysis.pages()[0].unsupported.is_empty());
     assert!(matches!(
         analysis.plans[0].operations.as_slice(),
@@ -473,7 +459,7 @@ fn pdf_color_stack_initializes_fill_and_stroke_independently() {
 }
 
 #[test]
-fn nonvisual_pdf_specials_do_not_make_pages_uncertain() {
+fn nonvisual_pdf_specials_are_supported() {
     let mut renderer = HotRenderer::new(());
     let analysis = renderer
         .analyze(special_xdv(&[
@@ -484,10 +470,7 @@ fn nonvisual_pdf_specials_do_not_make_pages_uncertain() {
         .unwrap();
     assert!(analysis.plans[0].operations.is_empty());
     assert!(analysis.pages()[0].unsupported.is_empty());
-    assert!(matches!(
-        analysis.pages()[0].fingerprint,
-        PageFingerprint::Stable(_)
-    ));
+    assert!(analysis.pages()[0].unsupported.is_empty());
     assert!(analysis.pages()[0].links.is_empty());
     assert_eq!(analysis.ledger().supported().get("pdf-nonvisual"), Some(&3));
 }
@@ -506,10 +489,7 @@ fn a_destination_is_recorded_where_its_special_sits() {
     };
     assert_eq!(destination.name, "section.1");
     assert!(analysis.plans[0].operations.is_empty());
-    assert!(matches!(
-        analysis.pages()[0].fingerprint,
-        PageFingerprint::Stable(_)
-    ));
+    assert!(analysis.pages()[0].unsupported.is_empty());
 }
 
 #[test]
@@ -624,8 +604,7 @@ fn a_link_changes_a_page_that_looks_otherwise_identical() {
         ))
         .unwrap()
         .pages()[0]
-        .fingerprint
-        .clone();
+        .fingerprint;
     let second = renderer
         .analyze(bracketed_link_xdv(
             "pdf:bann<</A<</S/URI/URI(https://two.test)>>>>",
@@ -633,8 +612,7 @@ fn a_link_changes_a_page_that_looks_otherwise_identical() {
         ))
         .unwrap()
         .pages()[0]
-        .fingerprint
-        .clone();
+        .fingerprint;
 
     assert_ne!(first, second);
 }
@@ -659,10 +637,7 @@ fn native_font_style_and_rgba_are_preserved_in_the_render_plan() {
     assert_eq!(fixed_16_16(*slant), -0.25);
     assert!((fixed_16_16(*embolden) - 0.1).abs() < 0.001);
     assert!(*vertical);
-    assert!(matches!(
-        analysis.pages()[0].fingerprint,
-        PageFingerprint::Stable(_)
-    ));
+    assert!(analysis.pages()[0].unsupported.is_empty());
 }
 
 #[test]
@@ -708,10 +683,7 @@ fn classic_font_run_uses_tfm_advance_and_frozen_resources() {
     assert_eq!(*scale, 655_360);
     assert_eq!(chars.len(), 1);
     assert_eq!(chars[0].character, 97);
-    assert!(matches!(
-        analysis.pages()[0].fingerprint,
-        PageFingerprint::Stable(_)
-    ));
+    assert!(analysis.pages()[0].unsupported.is_empty());
     assert_eq!(analysis.resources.len(), 3);
 }
 
@@ -719,10 +691,7 @@ fn classic_font_run_uses_tfm_advance_and_frozen_resources() {
 fn classic_type1_font_uses_its_builtin_encoding() {
     let mut renderer = HotRenderer::new(BuiltinClassicResources);
     let analysis = renderer.analyze(Arc::from(ONE_PAGE)).unwrap();
-    assert!(matches!(
-        analysis.pages()[0].fingerprint,
-        PageFingerprint::Stable(_)
-    ));
+    assert!(analysis.pages()[0].unsupported.is_empty());
     assert_eq!(analysis.resources.len(), 3);
 }
 
@@ -730,10 +699,7 @@ fn classic_type1_font_uses_its_builtin_encoding() {
 fn classic_font_uses_mapped_program_and_external_encoding() {
     let mut renderer = HotRenderer::new(MappedClassicResources);
     let analysis = renderer.analyze(Arc::from(ONE_PAGE)).unwrap();
-    assert!(matches!(
-        analysis.pages()[0].fingerprint,
-        PageFingerprint::Stable(_)
-    ));
+    assert!(analysis.pages()[0].unsupported.is_empty());
     assert_eq!(analysis.resources.len(), 3);
     assert!(
         analysis
@@ -979,7 +945,6 @@ fn each_face_of_a_font_collection_gets_its_own_handle() {
             links: Vec::new(),
             destinations: Vec::new(),
             unsupported: BTreeMap::new(),
-            complete: true,
         })],
         resources: BTreeMap::from([(collection.identity, collection.clone())]),
         pages: Vec::new(),
