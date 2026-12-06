@@ -21,7 +21,7 @@ use crate::resource::{
 use crate::tfm::Tfm;
 
 use super::{CoverageLedger, DrawOperation, PagePlan};
-use annotation::OpenLink;
+use annotation::{LinkExtent, OpenLink};
 
 /// Parsed font data memoized across analyses by the identity of its source bytes.
 #[derive(Default)]
@@ -67,6 +67,7 @@ struct NativeFont {
     resource: Option<ResourceIdentity>,
     face_index: u32,
     size: i32,
+    link_extent: LinkExtent,
     color: Option<Color>,
     extend: u32,
     slant: u32,
@@ -95,6 +96,8 @@ pub(super) struct Walker<'a, P> {
     pub(super) state: WalkState,
     /// Open between `pdf:bann` and `pdf:eann`, never across a page boundary.
     open_link: Option<OpenLink>,
+    /// Drawn over the page once it is complete, as viewers draw annotations.
+    link_borders: Vec<DrawOperation>,
 }
 
 impl<'a, P: ResourceProvider> Walker<'a, P> {
@@ -150,6 +153,7 @@ impl<'a, P: ResourceProvider> Walker<'a, P> {
             resumes,
             state,
             open_link: None,
+            link_borders: Vec::new(),
         }
     }
 
@@ -213,6 +217,7 @@ impl<'a, P: ResourceProvider> Walker<'a, P> {
         self.close_link();
 
         if let Some(mut page) = self.page.take() {
+            page.operations.append(&mut self.link_borders);
             // The media size is final only once all of the page's specials are seen.
             let size = self.state.page_size.current();
             page.width_bp = size[0];

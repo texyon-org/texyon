@@ -16,7 +16,7 @@ use crate::backend::{PositionedChar, PositionedGlyph};
 use crate::units::FIXED_ONE;
 
 use super::super::{DrawOperation, PagePlan};
-use super::annotation::{ascent, descent};
+use super::annotation::LinkExtent;
 use super::specials::parse_image_special;
 use super::{ClassicFont, NativeFont, Walker};
 
@@ -281,7 +281,13 @@ impl<P: ResourceProvider> XdvEvents for Walker<'_, P> {
             && let (Some(&first), Some(&last)) = (x.first(), x.last())
         {
             let baseline = y.first().copied().unwrap_or(0);
-            self.extend_link(first, last, baseline, ascent(font.size), descent(font.size));
+            self.extend_link(
+                first,
+                last,
+                baseline,
+                font.link_extent.above,
+                font.link_extent.below,
+            );
         }
         let color = font.color.unwrap_or(self.state.color);
         self.page_mut()?
@@ -335,6 +341,11 @@ impl<P: ResourceProvider> XdvEvents for Walker<'_, P> {
         };
         let resource = self.provider.resolve(&request)?;
         let identity = resource.as_ref().map(|resource| resource.identity);
+        let link_extent = LinkExtent::of_font(
+            resource.as_ref().map(|resource| &*resource.bytes),
+            face_index,
+            size,
+        );
         if let Some(resource) = resource {
             self.state.resources.insert(resource.identity, resource);
             self.state.ledger.record_supported("native-font-resource");
@@ -347,6 +358,7 @@ impl<P: ResourceProvider> XdvEvents for Walker<'_, P> {
                 resource: identity,
                 face_index,
                 size,
+                link_extent,
                 color,
                 extend: extend.unwrap_or(FIXED_ONE),
                 slant: slant.unwrap_or(0),
