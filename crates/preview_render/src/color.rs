@@ -56,6 +56,17 @@ impl Color {
             (1.0 - yellow) * (1.0 - black),
         )
     }
+
+    /// A device gray, RGB or CMYK color, told apart by its number of components.
+    pub(crate) fn from_components(components: &[f32]) -> Option<Self> {
+        match *components {
+            [gray] => Some(Self::gray(gray)),
+            [red, green, blue] => Some(Self::rgb(red, green, blue)),
+            [cyan, magenta, yellow, black] => Some(Self::cmyk(cyan, magenta, yellow, black)),
+            _ => None,
+        }
+    }
+
     /// A dvips color name, as `dvipsnam.def` and dvipdfmx define them.
     pub(crate) fn dvips_named(name: &str) -> Option<Self> {
         let [cyan, magenta, yellow, black] = match name {

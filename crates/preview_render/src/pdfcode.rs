@@ -1,5 +1,6 @@
 //! Persistent interpreter for `pdf:code` content-stream fragments.
 
+use crate::pdfsyntax::{Cursor, Object};
 use crate::render::DrawOperation;
 use crate::units::sp_to_bp;
 use crate::{Color, Matrix, Path, PathCommand, StrokeStyle};
@@ -50,15 +51,7 @@ impl Default for PdfGraphics {
             gv: 0,
             fill: Color::BLACK,
             line: Color::BLACK,
-            style: StrokeStyle {
-                width: 1.0,
-                join: 0,
-                cap: 0,
-                miter_limit: 10.0,
-                dash: [0.0; 4],
-                dash_len: 0,
-                dash_phase: 0.0,
-            },
+            style: StrokeStyle::solid(1.0),
             clip_depth: 0,
             path: Path::default(),
             stack: Vec::new(),
@@ -170,24 +163,13 @@ impl PdfGraphics {
             unsupported: Vec::new(),
         };
         let mut operands = Vec::new();
-        let mut pending_array = None;
-        for token in lex(payload) {
-            match token {
-                Token::Number(value) => operands.push(value),
-                Token::Array(values) => pending_array = Some(values),
-                Token::Name => {}
-                Token::Operator(operator) => {
-                    self.execute(
-                        &operator,
-                        &operands,
-                        &mut pending_array,
-                        pen_x,
-                        pen_y,
-                        &mut run,
-                    );
+        for object in Cursor::new(payload) {
+            match object {
+                Object::Keyword(operator) => {
+                    self.execute(operator, &operands, pen_x, pen_y, &mut run);
                     operands.clear();
-                    pending_array = None;
                 }
+                operand => operands.push(operand),
             }
         }
         run
@@ -195,23 +177,39 @@ impl PdfGraphics {
 
     fn execute(
         &mut self,
-        operator: &str,
-        operands: &[f32],
-        array: &mut Option<Vec<f32>>,
+        operator: &[u8],
+        operands: &[Object],
         pen_x: i32,
         pen_y: i32,
         run: &mut PdfRun,
     ) {
-        let arg = |count: usize, index: usize| {
+        let operand = |count: usize, index: usize| {
             operands
                 .len()
                 .checked_sub(count)
                 .and_then(|start| operands.get(start + index))
-                .copied()
+        };
+        let arg = |count: usize, index: usize| {
+            operand(count, index)
+                .and_then(Object::number)
                 .unwrap_or(0.0)
         };
+        if let Some((paint, count)) = device_color_operator(operator) {
+            let mut components = [0.0; 4];
+            for (index, component) in components[..count].iter_mut().enumerate() {
+                *component = arg(count, index);
+            }
+            if let Some(color) = Color::from_components(&components[..count]) {
+                match paint {
+                    Paint::Fill => self.fill = color,
+                    Paint::Stroke => self.line = color,
+                }
+            }
+            run.supported.push("pdf-code-color");
+            return;
+        }
         match operator {
-            "cm" => {
+            b"cm" => {
                 let matrix = Matrix {
                     a: arg(6, 0),
                     b: arg(6, 1),
@@ -225,76 +223,48 @@ impl PdfGraphics {
                 self.gv = pen_y;
                 run.supported.push("pdf-code-transform");
             }
-            "q" => {
+            b"q" => {
                 self.save_state();
                 run.supported.push("pdf-code-save");
             }
-            "Q" => {
+            b"Q" => {
                 if self.restore(&mut run.operations) {
                     run.supported.push("pdf-code-restore");
                 } else {
                     run.unsupported.push("pdf-code-stack-underflow".into());
                 }
             }
-            "g" => {
-                self.fill = Color::gray(arg(1, 0));
-                run.supported.push("pdf-code-color");
-            }
-            "G" => {
-                self.line = Color::gray(arg(1, 0));
-                run.supported.push("pdf-code-color");
-            }
-            "rg" => {
-                self.fill = Color::rgb(arg(3, 0), arg(3, 1), arg(3, 2));
-                run.supported.push("pdf-code-color");
-            }
-            "RG" => {
-                self.line = Color::rgb(arg(3, 0), arg(3, 1), arg(3, 2));
-                run.supported.push("pdf-code-color");
-            }
-            "k" => {
-                self.fill = Color::cmyk(arg(4, 0), arg(4, 1), arg(4, 2), arg(4, 3));
-                run.supported.push("pdf-code-color");
-            }
-            "K" => {
-                self.line = Color::cmyk(arg(4, 0), arg(4, 1), arg(4, 2), arg(4, 3));
-                run.supported.push("pdf-code-color");
-            }
-            "w" => {
+            b"w" => {
                 self.style.width = arg(1, 0);
                 run.supported.push("pdf-code-stroke-state");
             }
-            "j" => {
+            b"j" => {
                 self.style.join = arg(1, 0) as i32;
                 run.supported.push("pdf-code-stroke-state");
             }
-            "J" => {
+            b"J" => {
                 self.style.cap = arg(1, 0) as i32;
                 run.supported.push("pdf-code-stroke-state");
             }
-            "M" => {
+            b"M" => {
                 self.style.miter_limit = arg(1, 0);
                 run.supported.push("pdf-code-stroke-state");
             }
-            "d" => {
-                if let Some(dash) = array.take() {
-                    self.style.dash = [0.0; 4];
-                    self.style.dash_len = dash.len().min(4);
-                    self.style.dash[..self.style.dash_len]
-                        .copy_from_slice(&dash[..self.style.dash_len]);
-                    self.style.dash_phase = arg(1, 0);
+            b"d" => {
+                if let Some(dash) = operand(2, 0).and_then(Object::numbers) {
+                    self.style.set_dash(&dash, arg(2, 1));
                     run.supported.push("pdf-code-stroke-state");
                 }
             }
-            "m" => self
+            b"m" => self
                 .path
                 .commands
                 .push(PathCommand::MoveTo(arg(2, 0), arg(2, 1))),
-            "l" => self
+            b"l" => self
                 .path
                 .commands
                 .push(PathCommand::LineTo(arg(2, 0), arg(2, 1))),
-            "c" => self.path.commands.push(PathCommand::CurveTo(
+            b"c" => self.path.commands.push(PathCommand::CurveTo(
                 arg(6, 0),
                 arg(6, 1),
                 arg(6, 2),
@@ -302,7 +272,7 @@ impl PdfGraphics {
                 arg(6, 4),
                 arg(6, 5),
             )),
-            "v" => self.path.commands.push(PathCommand::CurveTo(
+            b"v" => self.path.commands.push(PathCommand::CurveTo(
                 arg(4, 0),
                 arg(4, 1),
                 arg(4, 0),
@@ -310,7 +280,7 @@ impl PdfGraphics {
                 arg(4, 2),
                 arg(4, 3),
             )),
-            "y" => self.path.commands.push(PathCommand::CurveTo(
+            b"y" => self.path.commands.push(PathCommand::CurveTo(
                 arg(4, 0),
                 arg(4, 1),
                 arg(4, 2),
@@ -318,29 +288,29 @@ impl PdfGraphics {
                 arg(4, 2),
                 arg(4, 3),
             )),
-            "re" => self.path.commands.push(PathCommand::Rect(
+            b"re" => self.path.commands.push(PathCommand::Rect(
                 arg(4, 0),
                 arg(4, 1),
                 arg(4, 0) + arg(4, 2),
                 arg(4, 1) + arg(4, 3),
             )),
-            "h" => self.path.commands.push(PathCommand::Close),
-            "n" => {
+            b"h" => self.path.commands.push(PathCommand::Close),
+            b"n" => {
                 self.path.commands.clear();
                 run.supported.push("pdf-code-path");
             }
-            "f" | "F" | "f*" => {
+            b"f" | b"F" | b"f*" => {
                 run.operations.push(DrawOperation::PathFill {
                     path: self.path.clone(),
-                    even_odd: operator == "f*",
+                    even_odd: operator == b"f*",
                     transform: self.current_transform(pen_x, pen_y),
                     color: self.fill,
                 });
                 self.path.commands.clear();
                 run.supported.push("pdf-code-fill");
             }
-            "S" | "s" => {
-                if operator == "s" {
+            b"S" | b"s" => {
+                if operator == b"s" {
                     self.path.commands.push(PathCommand::Close);
                 }
                 run.operations.push(DrawOperation::PathStroke {
@@ -352,11 +322,11 @@ impl PdfGraphics {
                 self.path.commands.clear();
                 run.supported.push("pdf-code-stroke");
             }
-            "b" | "b*" | "B" | "B*" => {
-                if matches!(operator, "b" | "b*") {
+            b"b" | b"b*" | b"B" | b"B*" => {
+                if matches!(operator, b"b" | b"b*") {
                     self.path.commands.push(PathCommand::Close);
                 }
-                let even_odd = operator.ends_with('*');
+                let even_odd = operator.ends_with(b"*");
                 let transform = self.current_transform(pen_x, pen_y);
                 run.operations.push(DrawOperation::PathFill {
                     path: self.path.clone(),
@@ -373,115 +343,52 @@ impl PdfGraphics {
                 self.path.commands.clear();
                 run.supported.push("pdf-code-fill-stroke");
             }
-            "W" | "W*" => {
+            b"W" | b"W*" => {
                 run.operations.push(DrawOperation::ClipPath {
                     path: self.path.clone(),
-                    even_odd: operator == "W*",
+                    even_odd: operator == b"W*",
                     transform: self.current_transform(pen_x, pen_y),
                 });
                 self.clip_depth += 1;
                 run.supported.push("pdf-code-clip");
             }
-            "ri" | "i" | "BMC" | "BDC" | "EMC" | "MP" | "DP" | "BX" | "EX" | "d0" | "d1"
-            | "(str)" | "(hex)" => run.supported.push("pdf-code-noop"),
-            "BT" | "ET" | "Tj" | "TJ" | "Tf" | "Td" | "TD" | "Tm" | "T*" | "Tc" | "Tw" | "Tz"
-            | "TL" | "Tr" | "Ts" | "'" | "\"" => run.unsupported.push("pdf-code-text".into()),
-            "Do" => run.unsupported.push("pdf-code-xobject".into()),
-            "sh" => run.unsupported.push("pdf-code-shading".into()),
-            "gs" => run.unsupported.push("pdf-code-extgstate".into()),
-            "cs" | "CS" | "sc" | "SC" | "scn" | "SCN" => {
+            b"ri" | b"i" | b"BMC" | b"BDC" | b"EMC" | b"MP" | b"DP" | b"BX" | b"EX" | b"d0"
+            | b"d1" => run.supported.push("pdf-code-noop"),
+            b"BT" | b"ET" | b"Tj" | b"TJ" | b"Tf" | b"Td" | b"TD" | b"Tm" | b"T*" | b"Tc"
+            | b"Tw" | b"Tz" | b"TL" | b"Tr" | b"Ts" | b"'" | b"\"" => {
+                run.unsupported.push("pdf-code-text".into())
+            }
+            b"Do" => run.unsupported.push("pdf-code-xobject".into()),
+            b"sh" => run.unsupported.push("pdf-code-shading".into()),
+            b"gs" => run.unsupported.push("pdf-code-extgstate".into()),
+            b"cs" | b"CS" | b"sc" | b"SC" | b"scn" | b"SCN" => {
                 run.unsupported.push("pdf-code-colorspace".into())
             }
-            other => run.unsupported.push(format!("pdf-code-op-{other}")),
+            other => run
+                .unsupported
+                .push(format!("pdf-code-op-{}", String::from_utf8_lossy(other))),
         }
     }
 }
 
-enum Token {
-    Number(f32),
-    Array(Vec<f32>),
-    Name,
-    Operator(String),
+/// Which of the current colors an operator sets.
+#[derive(Clone, Copy)]
+pub(crate) enum Paint {
+    Fill,
+    Stroke,
 }
 
-fn lex(bytes: &[u8]) -> Vec<Token> {
-    let mut tokens = Vec::new();
-    let mut index = 0;
-    let whitespace = |byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0c | 0x00);
-    let delimiter = |byte| {
-        matches!(
-            byte,
-            b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
-        )
-    };
-    while index < bytes.len() {
-        let byte = bytes[index];
-        if whitespace(byte) {
-            index += 1;
-        } else if byte == b'%' {
-            while index < bytes.len() && !matches!(bytes[index], b'\n' | b'\r') {
-                index += 1;
-            }
-        } else if byte == b'[' {
-            index += 1;
-            let mut values = Vec::new();
-            while index < bytes.len() && bytes[index] != b']' {
-                if whitespace(bytes[index]) {
-                    index += 1;
-                    continue;
-                }
-                let start = index;
-                while index < bytes.len() && !whitespace(bytes[index]) && bytes[index] != b']' {
-                    index += 1;
-                }
-                if let Ok(value) = String::from_utf8_lossy(&bytes[start..index]).parse() {
-                    values.push(value);
-                }
-            }
-            index += usize::from(index < bytes.len());
-            tokens.push(Token::Array(values));
-        } else if byte == b'(' {
-            let mut depth = 1;
-            index += 1;
-            while index < bytes.len() && depth > 0 {
-                match bytes[index] {
-                    b'\\' => index += 1,
-                    b'(' => depth += 1,
-                    b')' => depth -= 1,
-                    _ => {}
-                }
-                index += 1;
-            }
-            tokens.push(Token::Operator("(str)".into()));
-        } else if byte == b'<' {
-            index += 1;
-            while index < bytes.len() && bytes[index] != b'>' {
-                index += 1;
-            }
-            index += usize::from(index < bytes.len());
-            tokens.push(Token::Operator("(hex)".into()));
-        } else if byte == b'/' {
-            index += 1;
-            while index < bytes.len() && !whitespace(bytes[index]) && !delimiter(bytes[index]) {
-                index += 1;
-            }
-            tokens.push(Token::Name);
-        } else if matches!(byte, b')' | b']' | b'>' | b'{' | b'}') {
-            index += 1;
-        } else {
-            let start = index;
-            while index < bytes.len() && !whitespace(bytes[index]) && !delimiter(bytes[index]) {
-                index += 1;
-            }
-            let text = String::from_utf8_lossy(&bytes[start..index]);
-            if let Ok(value) = text.parse() {
-                tokens.push(Token::Number(value));
-            } else {
-                tokens.push(Token::Operator(text.into_owned()));
-            }
-        }
+/// What a device color operator sets, and how many components it takes.
+pub(crate) fn device_color_operator(operator: &[u8]) -> Option<(Paint, usize)> {
+    match operator {
+        b"g" => Some((Paint::Fill, 1)),
+        b"G" => Some((Paint::Stroke, 1)),
+        b"rg" => Some((Paint::Fill, 3)),
+        b"RG" => Some((Paint::Stroke, 3)),
+        b"k" => Some((Paint::Fill, 4)),
+        b"K" => Some((Paint::Stroke, 4)),
+        _ => None,
     }
-    tokens
 }
 
 #[cfg(test)]

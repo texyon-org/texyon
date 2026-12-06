@@ -1,13 +1,11 @@
 //! Per-page media sizes with xdvipdfmx-compatible persistence rules.
 
 #[cfg(test)]
-use std::io::Cursor;
-
-#[cfg(test)]
 use texyon_xdv::{XdvEvents, XdvParser};
 
 use crate::RenderError;
-use crate::units::{SP_TO_BP, normalize_zero};
+use crate::pdfsyntax::Cursor;
+use crate::units::normalize_zero;
 
 pub(crate) const DEFAULT_BP: [f32; 2] = [595.276, 841.89];
 
@@ -26,7 +24,7 @@ pub(crate) fn preamble_magnification(xdv: &[u8]) -> Result<f32, RenderError> {
 #[cfg(test)]
 pub(crate) fn scan_page_sizes(xdv: &[u8]) -> Result<Vec<[f32; 2]>, RenderError> {
     let mag = preamble_magnification(xdv)?;
-    let (scanner, _) = XdvParser::process(Cursor::new(xdv), SizeScanner::new(mag))?;
+    let (scanner, _) = XdvParser::process(std::io::Cursor::new(xdv), SizeScanner::new(mag))?;
     Ok(scanner.finish())
 }
 
@@ -55,6 +53,11 @@ impl PageSizeState {
         }
     }
 
+    /// The DVI magnification, 1 at `\mag=1000`.
+    pub(crate) fn magnification(&self) -> f32 {
+        self.mag
+    }
+
     pub(crate) fn current(&self) -> [f32; 2] {
         self.current_size
     }
@@ -68,23 +71,19 @@ impl PageSizeState {
     }
 
     pub(crate) fn apply(&mut self, contents: &[u8]) {
-        let (namespace, keyword, rest) = special_head(contents);
+        let (namespace, keyword, mut cursor) = special_head(contents);
         let first_page = self.completed_pages == 0;
         if namespace == Some(b"pdf") && keyword == Some(b"pagesize") {
             let mut size = self.current_size;
-            let mut input = skip_ws(rest);
-            loop {
-                let (key, after_key) = parse_ident(input);
-                let Some(key) = key else { break };
+            while let Some(key) = cursor.ident() {
                 if key == b"default" {
                     size = self.default_size;
-                    input = skip_ws(after_key);
                     continue;
                 }
                 if !matches!(key, b"width" | b"height" | b"xoffset" | b"yoffset") {
                     break;
                 }
-                let Some((value, after_value)) = parse_length(skip_ws(after_key), self.mag) else {
+                let Some(value) = cursor.length(self.mag) else {
                     return;
                 };
                 match key {
@@ -92,28 +91,21 @@ impl PageSizeState {
                     b"height" => size[1] = normalize_zero(value * self.mag),
                     _ => {}
                 }
-                input = skip_ws(after_value);
             }
             self.current_size = size;
             if first_page {
                 self.default_size = size;
             }
         } else if keyword == Some(b"papersize") {
-            let mut input = skip_ws(rest);
-            if input.first() == Some(&b'=') {
-                input = skip_ws(&input[1..]);
+            cursor.eat(b'=');
+            if !cursor.eat(b'\'') {
+                cursor.eat(b'"');
             }
-            if matches!(input.first(), Some(b'\'' | b'"')) {
-                input = skip_ws(&input[1..]);
-            }
-            let Some((width, after_width)) = parse_length(input, 1.0) else {
+            let Some(width) = cursor.length(1.0) else {
                 return;
             };
-            let mut input = skip_ws(after_width);
-            if input.first() == Some(&b',') {
-                input = skip_ws(&input[1..]);
-            }
-            let Some((height, _)) = parse_length(input, 1.0) else {
+            cursor.eat(b',');
+            let Some(height) = cursor.length(1.0) else {
                 return;
             };
             let size = [normalize_zero(width), normalize_zero(height)];
@@ -174,91 +166,19 @@ impl XdvEvents for SizeScanner {
     }
 }
 
-fn special_head(input: &[u8]) -> (Option<&[u8]>, Option<&[u8]>, &[u8]) {
-    let (first, mut rest) = parse_ident(skip_ws(input));
-    let Some(first) = first else {
-        return (None, None, rest);
+/// The namespace and keyword a special starts with, and a cursor after them.
+fn special_head(input: &[u8]) -> (Option<&[u8]>, Option<&[u8]>, Cursor<'_>) {
+    let mut cursor = Cursor::new(input);
+    let Some(first) = cursor.ident() else {
+        return (None, None, cursor);
     };
     if matches!(first, b"pdf" | b"x" | b"dvipdfmx") {
-        rest = skip_ws(rest);
-        if rest.first() == Some(&b':') {
-            let (keyword, rest) = parse_ident(skip_ws(&rest[1..]));
-            return (Some(first), keyword, rest);
+        let mut ahead = cursor;
+        if ahead.eat(b':') {
+            return (Some(first), ahead.ident(), ahead);
         }
     }
-    (None, Some(first), rest)
-}
-
-fn skip_ws(input: &[u8]) -> &[u8] {
-    let count = input
-        .iter()
-        .take_while(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0 | 0x0c))
-        .count();
-    &input[count..]
-}
-
-fn parse_ident(input: &[u8]) -> (Option<&[u8]>, &[u8]) {
-    if !input
-        .first()
-        .is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_')
-    {
-        return (None, input);
-    }
-    let count = input
-        .iter()
-        .take_while(|byte| byte.is_ascii_alphanumeric() || **byte == b'_')
-        .count();
-    (Some(&input[..count]), &input[count..])
-}
-
-fn parse_number(input: &[u8]) -> Option<(f32, &[u8])> {
-    let mut end = usize::from(matches!(input.first(), Some(b'+' | b'-')));
-    let digits_start = end;
-    while input.get(end).is_some_and(u8::is_ascii_digit) {
-        end += 1;
-    }
-    if input.get(end) == Some(&b'.') {
-        end += 1;
-        while input.get(end).is_some_and(u8::is_ascii_digit) {
-            end += 1;
-        }
-    }
-    if end == digits_start {
-        return None;
-    }
-    let value = std::str::from_utf8(&input[..end]).ok()?.parse().ok()?;
-    Some((value, &input[end..]))
-}
-
-fn parse_length(input: &[u8], mag: f32) -> Option<(f32, &[u8])> {
-    let (value, after_number) = parse_number(input)?;
-    let (unit, mut rest) = parse_ident(skip_ws(after_number));
-    let Some(mut unit) = unit else {
-        return Some((value, after_number));
-    };
-    let mut true_scale = 1.0;
-    if let Some(suffix) = unit.strip_prefix(b"true") {
-        true_scale /= mag;
-        unit = suffix;
-        if unit.is_empty() {
-            let (following, after_unit) = parse_ident(skip_ws(rest));
-            unit = following?;
-            rest = after_unit;
-        }
-    }
-    let scale = match unit {
-        b"bp" => 1.0,
-        b"pt" => 72.0 / 72.27,
-        b"in" => 72.0,
-        b"cm" => 72.0 / 2.54,
-        b"mm" => 72.0 / 25.4,
-        b"pc" => 12.0 * 72.0 / 72.27,
-        b"dd" => 1238.0 / 1157.0 * 72.0 / 72.27,
-        b"cc" => 12.0 * 1238.0 / 1157.0 * 72.0 / 72.27,
-        b"sp" => SP_TO_BP,
-        _ => return None,
-    };
-    Some((value * true_scale * scale, rest))
+    (None, Some(first), cursor)
 }
 
 #[cfg(test)]

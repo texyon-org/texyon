@@ -1,5 +1,7 @@
 //! Link and destination overlay recovered from `pdf:` annotation specials.
 
+use crate::pdfsyntax::{Cursor, Dictionary, Object};
+
 /// Where following a link goes.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LinkAction {
@@ -44,90 +46,57 @@ pub struct Destination {
 
 /// Name from `dest (name) [ ... ]`, ignoring the view array.
 pub(crate) fn parse_destination_name(args: &str) -> Option<String> {
-    let rest = args.trim_start().strip_prefix("dest")?;
-    let (name, _) = read_pdf_string(rest.trim_start())?;
-    Some(name)
+    let mut cursor = Cursor::new(args.as_bytes());
+    if cursor.ident()? != b"dest" {
+        return None;
+    }
+    destination_name(&cursor.object()?)
 }
 
-/// Action of a `pdf:bann` dictionary, or `None` when it goes nowhere usable.
-pub(crate) fn parse_link_action(args: &str) -> Option<LinkAction> {
-    // In `/S/URI/URI(...)` only the second `/URI` is followed by a string.
-    if let Some(uri) = value_after_key(args, "/URI") {
-        return Some(LinkAction::Uri(uri));
+/// The annotation dictionary of a `bann` special.
+pub(crate) fn parse_annotation(args: &str) -> Option<Dictionary<'_>> {
+    let mut cursor = Cursor::new(args.as_bytes());
+    if cursor.ident()? != b"bann" {
+        return None;
     }
-
-    for key in ["/D", "/Dest"] {
-        if let Some(name) = value_after_key(args, key) {
-            return Some(LinkAction::Destination(name));
-        }
+    match cursor.object()? {
+        Object::Dictionary(annotation) => Some(annotation),
+        _ => None,
     }
-
-    None
 }
 
-/// The PDF string following the first `key` that has one.
-fn value_after_key(args: &str, key: &str) -> Option<String> {
-    let mut from = 0;
-
-    while let Some(at) = args[from..].find(key) {
-        let after = from + at + key.len();
-        from = after;
-
-        // A longer key that merely starts with this one.
-        if args[after..]
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_alphanumeric())
-        {
-            continue;
-        }
-
-        if let Some((value, _)) = read_pdf_string(args[after..].trim_start()) {
-            return Some(value);
-        }
+/// Where following a link goes, or `None` when it leaves this document's reach.
+pub(crate) fn link_action(annotation: &Dictionary) -> Option<LinkAction> {
+    if let Some(destination) = annotation.get(b"Dest") {
+        return destination_name(destination).map(LinkAction::Destination);
     }
-
-    None
+    let action = annotation.get(b"A")?.dictionary()?;
+    match action.get(b"S")?.name()? {
+        b"URI" => {
+            let uri = action.get(b"URI")?.string()?;
+            Some(LinkAction::Uri(String::from_utf8_lossy(uri).into_owned()))
+        }
+        b"GoTo" => destination_name(action.get(b"D")?).map(LinkAction::Destination),
+        _ => None,
+    }
 }
 
-/// A parenthesized PDF string with balanced nesting, and what follows it.
-fn read_pdf_string(text: &str) -> Option<(String, &str)> {
-    let rest = text.strip_prefix('(')?;
-    let mut value = String::new();
-    let mut depth = 1usize;
-    let mut chars = rest.char_indices();
-
-    while let Some((at, character)) = chars.next() {
-        match character {
-            // Octal and control escapes do not occur in labels or URLs.
-            '\\' => match chars.next() {
-                Some((_, escaped)) => value.push(escaped),
-                None => return None,
-            },
-            '(' => {
-                depth += 1;
-                value.push('(');
-            }
-            ')' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some((value, &rest[at + 1..]));
-                }
-                value.push(')');
-            }
-            _ => value.push(character),
-        }
-    }
-
-    None
+/// A named destination, which PDF writes as a string or a name.
+fn destination_name(object: &Object) -> Option<String> {
+    let name = object.string().or_else(|| object.name())?;
+    Some(String::from_utf8_lossy(name).into_owned())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn parse_link_action(args: &str) -> Option<LinkAction> {
+        link_action(&parse_annotation(args)?)
+    }
+
     #[test]
-    fn a_url_is_read_past_the_subtype_that_shares_its_name() {
+    fn a_url_is_read_from_its_action() {
         let action = parse_link_action(
             "bann<</Type/Annot/Subtype/Link/Border[0 0 0]/A<</S/URI/URI(https://example.com/a)>>>>",
         );
@@ -142,6 +111,18 @@ mod tests {
         let action =
             parse_link_action("bann<</Type/Annot/Subtype/Link/A<</S/GoTo/D(section.1)>>>>");
         assert_eq!(action, Some(LinkAction::Destination("section.1".into())));
+        assert_eq!(
+            parse_link_action("bann<</Dest/top>>"),
+            Some(LinkAction::Destination("top".into()))
+        );
+    }
+
+    #[test]
+    fn a_link_into_another_file_is_not_a_jump_in_this_one() {
+        assert_eq!(
+            parse_link_action("bann<</A<</S/GoToR/F(other.pdf)/D(section.1)>>>>"),
+            None
+        );
     }
 
     #[test]
@@ -184,10 +165,5 @@ mod tests {
             None
         );
         assert_eq!(parse_destination_name("dest (unclosed"), None);
-    }
-
-    #[test]
-    fn a_key_that_merely_starts_with_another_is_not_it() {
-        assert_eq!(parse_link_action("bann<</Domain(0 1)>>"), None);
     }
 }

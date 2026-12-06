@@ -4,6 +4,8 @@ use crate::RenderError;
 use crate::backend::Matrix;
 use crate::color::Color;
 use crate::links::{Destination, parse_destination_name};
+use crate::pdfcode::{Paint, device_color_operator};
+use crate::pdfsyntax::{Cursor, Object};
 use crate::resource::ResourceProvider;
 use crate::units::normalize_zero;
 
@@ -409,193 +411,142 @@ fn parse_color_spec(spec: &str) -> Option<Color> {
 
 /// The first color in `args`, as dvipdfmx reads a whole special argument.
 fn parse_pdfm_color(args: &str) -> Option<Color> {
-    read_pdfm_color(args).map(|(color, _)| color)
+    read_pdfm_color(&mut Cursor::new(args.as_bytes()))
 }
 
-/// One color from the front of `args` as dvipdfmx's `spc_read_color_pdf` reads it, and the rest.
-fn read_pdfm_color(args: &str) -> Option<(Color, &str)> {
-    let mut rest = args.trim_start();
-    let mut expected = None;
-    if let Some(named) = rest.strip_prefix('/') {
-        let end = named.find([' ', '[']).unwrap_or(named.len());
-        expected = Some(match &named[..end] {
-            "DeviceGray" => 1,
-            "DeviceRGB" => 3,
-            "DeviceCMYK" => 4,
-            _ => return None,
-        });
-        rest = named[end..].trim_start();
-    }
-    let (inner, after) = match rest.strip_prefix('[') {
-        Some(open) => open.split_once(']')?,
-        None => split_unbracketed_color(rest),
+/// One color as dvipdfmx's `spc_read_color_pdf` reads it.
+fn read_pdfm_color(cursor: &mut Cursor) -> Option<Color> {
+    let mut ahead = *cursor;
+    let count = match ahead.object() {
+        Some(Object::Name(space)) => {
+            *cursor = ahead;
+            Some(match space {
+                b"DeviceGray" => 1,
+                b"DeviceRGB" => 3,
+                b"DeviceCMYK" => 4,
+                _ => return None,
+            })
+        }
+        _ => None,
     };
-    let values: Vec<f32> = inner
-        .split_whitespace()
-        .map(|value| value.parse().ok())
-        .collect::<Option<_>>()
-        .unwrap_or_default();
-    if expected.is_some_and(|count| count != values.len()) {
+    let bracketed = cursor.eat(b'[');
+    let mut components = Vec::with_capacity(4);
+    while components.len() < count.unwrap_or(4)
+        && let Some(component) = cursor.number()
+    {
+        components.push(component);
+    }
+    if count.is_some_and(|count| count != components.len()) {
         return None;
     }
-    let color = match values[..] {
-        [gray] => Color::gray(gray),
-        [red, green, blue] => Color::rgb(red, green, blue),
-        [cyan, magenta, yellow, black] => Color::cmyk(cyan, magenta, yellow, black),
-        [] if expected.is_none() => Color::dvips_named(inner.trim())?,
-        _ => return None,
+    let color = match Color::from_components(&components) {
+        Some(color) => color,
+        None if components.is_empty() => {
+            Color::dvips_named(std::str::from_utf8(cursor.ident()?).ok()?)?
+        }
+        None => return None,
     };
-    Some((color, after))
-}
-
-/// Up to four leading numbers, or else one word as a color name, and the rest.
-fn split_unbracketed_color(text: &str) -> (&str, &str) {
-    let mut rest = text;
-    for count in 0..4 {
-        let word_start = rest.trim_start();
-        let end = word_start
-            .find(char::is_whitespace)
-            .unwrap_or(word_start.len());
-        let word = &word_start[..end];
-        let number = word.parse::<f32>().is_ok();
-        if word.is_empty() || (count > 0 && !number) {
-            break;
-        }
-        rest = &word_start[end..];
-        if !number {
-            break;
-        }
+    if bracketed && !cursor.eat(b']') {
+        return None;
     }
-    text.split_at(text.len() - rest.len())
+    Some(color)
 }
 
 /// The fill and stroke colors of `pdf:bcolor` or `pdf:scolor`, keeping a current one that does not read.
 fn parse_pdfm_fill_stroke(args: &str, current: (Color, Color)) -> (Color, Color) {
     let (mut fill, mut stroke) = current;
-    let args = args.trim_start();
-    if args.starts_with(['f', 's']) {
-        let mut rest = args;
+    let mut cursor = Cursor::new(args.as_bytes());
+    let mut ahead = cursor;
+    if matches!(ahead.ident(), Some(b"fill" | b"stroke")) {
         loop {
-            let (target, after) = if let Some(after) = rest.strip_prefix("fill") {
-                (&mut fill, after)
-            } else if let Some(after) = rest.strip_prefix("stroke") {
-                (&mut stroke, after)
-            } else {
-                break;
+            let target = match cursor.ident() {
+                Some(b"fill") => &mut fill,
+                Some(b"stroke") => &mut stroke,
+                _ => break,
             };
-            let Some((color, after)) = read_pdfm_color(after) else {
+            let Some(color) = read_pdfm_color(&mut cursor) else {
                 break;
             };
             *target = color;
-            rest = after.trim_start();
         }
         return (fill, stroke);
     }
-    let Some((color, rest)) = read_pdfm_color(args) else {
+    let Some(color) = read_pdfm_color(&mut cursor) else {
         return current;
     };
-    let stroke = match rest.trim() {
-        "" => color,
-        more => read_pdfm_color(more).map_or(stroke, |(color, _)| color),
+    let stroke = if cursor.at_end() {
+        color
+    } else {
+        read_pdfm_color(&mut cursor).unwrap_or(stroke)
     };
     (color, stroke)
 }
 
-/// Byte range inside the first parenthesis group, running to the end when unclosed.
-fn parenthesized(args: &str) -> Option<(usize, usize)> {
-    let open = args.find('(')?;
-    let close = args[open + 1..]
-        .find(')')
-        .map_or(args.len(), |index| open + 1 + index);
-    Some((open, close))
-}
-
+/// The colors the device color operators in the first string of `args` set.
 fn parse_pdf_colors(args: &str, current: (Color, Color)) -> Option<(Color, Color)> {
-    let (open, close) = parenthesized(args)?;
-    let (mut fill, mut line) = current;
-    let mut values = Vec::new();
-    let mut recognized = false;
-    for token in args[open + 1..close].split_whitespace() {
-        if let Ok(value) = token.parse::<f32>() {
-            values.push(value);
-            continue;
+    let mut cursor = Cursor::new(args.as_bytes());
+    let content = loop {
+        if let Object::String(content) = cursor.object()? {
+            break content;
         }
-        let tail = |count: usize| values.get(values.len().checked_sub(count)?..);
-        match token {
-            "g" => fill = Color::gray(*tail(1)?.first()?),
-            "G" => line = Color::gray(*tail(1)?.first()?),
-            "rg" => {
-                let values = tail(3)?;
-                fill = Color::rgb(values[0], values[1], values[2]);
-            }
-            "RG" => {
-                let values = tail(3)?;
-                line = Color::rgb(values[0], values[1], values[2]);
-            }
-            "k" => {
-                let values = tail(4)?;
-                fill = Color::cmyk(values[0], values[1], values[2], values[3]);
-            }
-            "K" => {
-                let values = tail(4)?;
-                line = Color::cmyk(values[0], values[1], values[2], values[3]);
+    };
+    let (mut fill, mut line) = current;
+    let mut numbers = Vec::new();
+    let mut recognized = false;
+    for object in Cursor::new(&content) {
+        match object {
+            Object::Number(value) => numbers.push(value),
+            Object::Keyword(operator) => {
+                let (paint, count) = device_color_operator(operator)?;
+                let color =
+                    Color::from_components(numbers.get(numbers.len().checked_sub(count)?..)?)?;
+                match paint {
+                    Paint::Fill => fill = color,
+                    Paint::Stroke => line = color,
+                }
+                recognized = true;
+                numbers.clear();
             }
             _ => return None,
         }
-        recognized = true;
-        values.clear();
     }
     recognized.then_some((fill, line))
 }
 
-/// Six matrix entries, or `None` unless every one parses.
-fn parse_matrix(tokens: &[&str]) -> Option<Matrix> {
-    let tokens: &[&str; 6] = tokens.try_into().ok()?;
+/// Six matrix entries, or `None` unless every one reads.
+fn read_matrix(cursor: &mut Cursor) -> Option<Matrix> {
     let mut values = [0.0; 6];
-    for (value, token) in values.iter_mut().zip(tokens) {
-        *value = normalize_zero(token.parse().ok()?);
+    for value in &mut values {
+        *value = normalize_zero(cursor.number()?);
     }
     let [a, b, c, d, e, f] = values;
     Some(Matrix { a, b, c, d, e, f })
 }
 
-fn is_unit(word: &str) -> bool {
-    let unit = word.strip_prefix("true").unwrap_or(word);
-    matches!(
-        unit,
-        "pt" | "in" | "cm" | "mm" | "bp" | "pc" | "dd" | "cc" | "sp"
-    )
-}
-
 /// A transformation as dvipdfmx's `spc_read_dimtrns_pdfm` reads it, ignoring dimensions.
 fn parse_transform(args: &str) -> Option<Matrix> {
-    let mut tokens = args.split_whitespace().peekable();
-    fn number<'a>(mut tokens: impl Iterator<Item = &'a str>) -> Option<f32> {
-        tokens.next()?.parse().ok()
-    }
+    let mut cursor = Cursor::new(args.as_bytes());
     let (mut scale, mut xscale, mut yscale, mut rotate, mut matrix) = (None, None, None, 0.0, None);
-    while let Some(key) = tokens.next() {
-        match key {
-            "scale" => scale = Some(number(&mut tokens)?),
-            "xscale" => xscale = Some(number(&mut tokens)?),
-            "yscale" => yscale = Some(number(&mut tokens)?),
-            "rotate" => rotate = number(&mut tokens)?,
-            "matrix" => {
-                let values: Vec<_> = tokens.by_ref().take(6).collect();
-                matrix = Some(parse_matrix(&values)?);
+    while !cursor.at_end() {
+        match cursor.ident()? {
+            b"scale" => scale = Some(cursor.number()?),
+            b"xscale" => xscale = Some(cursor.number()?),
+            b"yscale" => yscale = Some(cursor.number()?),
+            b"rotate" => rotate = cursor.number()?,
+            b"matrix" => matrix = Some(read_matrix(&mut cursor)?),
+            // Only whether the length reads matters, so magnification does not.
+            b"width" | b"height" | b"depth" => {
+                cursor.length(1.0)?;
             }
-            "width" | "height" | "depth" => {
-                if tokens.next()?.parse::<f32>().is_ok() {
-                    tokens.next_if(|unit| is_unit(unit));
+            b"clip" => {
+                cursor.number()?;
+            }
+            b"bbox" => {
+                for _ in 0..4 {
+                    cursor.number()?;
                 }
             }
-            "clip" => {
-                tokens.next();
-            }
-            "bbox" => {
-                tokens.nth(3);
-            }
-            "hide" => {}
+            b"hide" => {}
             _ => return None,
         }
     }
@@ -618,38 +569,39 @@ fn parse_transform(args: &str) -> Option<Matrix> {
     })
 }
 
-pub(super) fn parse_image_special(text: &str) -> Option<ImageSpecial> {
-    let args = text.strip_prefix("pdf:image")?.trim();
-    let (open, close) = parenthesized(args)?;
-    let path = args[open + 1..close].to_owned();
-    let tokens: Vec<_> = args[..open].split_whitespace().collect();
+/// `pdf:image` options and file, as dvipdfmx reads them, with `mag` the DVI magnification.
+pub(super) fn parse_image_special(text: &str, mag: f32) -> Option<ImageSpecial> {
+    let mut cursor = Cursor::new(text.strip_prefix("pdf:image")?.as_bytes());
     let mut matrix = Matrix::IDENTITY;
     let mut page = 0;
     let mut width = None;
     let mut height = None;
-    let mut index = 0;
-    while index < tokens.len() {
-        match tokens[index] {
-            "matrix" if index + 6 < tokens.len() => {
-                matrix = parse_matrix(&tokens[index + 1..index + 7])?;
-                index += 7;
+    let path = loop {
+        let mut ahead = cursor;
+        match ahead.ident() {
+            Some(b"matrix") => {
+                cursor = ahead;
+                matrix = read_matrix(&mut cursor)?;
             }
-            "page" if index + 1 < tokens.len() => {
-                let raw: i32 = tokens[index + 1].parse().ok()?;
-                page = u32::try_from(raw.saturating_sub(1)).unwrap_or(0);
-                index += 2;
+            Some(b"page") => {
+                cursor = ahead;
+                page = cursor.number()?.max(1.0) as u32 - 1;
             }
-            "width" if index + 1 < tokens.len() => {
-                width = parse_image_dimension(tokens[index + 1]);
-                index += 2;
+            Some(b"width") => {
+                cursor = ahead;
+                width = Some(normalize_zero(cursor.length(mag)?));
             }
-            "height" if index + 1 < tokens.len() => {
-                height = parse_image_dimension(tokens[index + 1]);
-                index += 2;
+            Some(b"height") => {
+                cursor = ahead;
+                height = Some(normalize_zero(cursor.length(mag)?));
             }
-            _ => index += 1,
+            _ => {
+                if let Object::String(path) = cursor.object()? {
+                    break String::from_utf8(path).ok()?;
+                }
+            }
         }
-    }
+    };
     let is_pdf = path
         .rsplit('.')
         .next()
@@ -666,22 +618,6 @@ pub(super) fn parse_image_special(text: &str) -> Option<ImageSpecial> {
         width,
         height,
     })
-}
-
-fn parse_image_dimension(value: &str) -> Option<f32> {
-    let split = value
-        .find(|character: char| {
-            !character.is_ascii_digit() && !matches!(character, '.' | '-' | '+')
-        })
-        .unwrap_or(value.len());
-    let number: f32 = value[..split].parse().ok()?;
-    let scale = match &value[split..] {
-        "" | "bp" => 1.0,
-        "pt" => 72.0 / 72.27,
-        "in" => 72.0,
-        _ => return None,
-    };
-    Some(normalize_zero(number * scale))
 }
 
 #[cfg(test)]
@@ -723,6 +659,30 @@ mod tests {
         assert_eq!(read(" fill [1 0 0] stroke 0 0 1"), (red, blue));
         assert_eq!(read(" [0.5]"), (Color::gray(0.5), Color::gray(0.5)));
         assert_eq!(read(" frobnicate"), current);
+    }
+
+    #[test]
+    fn image_options_read_as_dvipdfmx_reads_them() {
+        let image = parse_image_special(
+            r"pdf:image width 5cm height 1truein page 2 matrix 2 0 0 2 0 0 (fig\(1\).pdf)",
+            2.0,
+        )
+        .unwrap();
+        assert_eq!(image.width, Some(5.0 * (72.0 / 2.54)));
+        assert_eq!(image.height, Some(36.0));
+        assert_eq!(image.page, 1);
+        assert_eq!(rounded(image.matrix), [2.0, 0.0, 0.0, 2.0, 0.0, 0.0]);
+        assert_eq!(image.path, "fig(1).pdf");
+        assert!(matches!(image.kind, ImageKind::Pdf));
+
+        assert_eq!(
+            parse_image_special("pdf:image width 5 furlongs (a.png)", 1.0).map(|image| image.path),
+            None
+        );
+        assert_eq!(
+            parse_image_special("pdf:image (unclosed.png", 1.0).map(|image| image.path),
+            None
+        );
     }
 
     #[test]
