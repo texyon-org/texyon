@@ -17,6 +17,7 @@ mod pdfcode;
 mod pdfsyntax;
 mod render;
 mod resource;
+mod sfnt;
 #[cfg(test)]
 mod testxdv;
 mod tfm;

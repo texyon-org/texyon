@@ -594,6 +594,130 @@ fn an_annotation_left_open_is_closed_by_the_page() {
     assert_eq!(link.action, LinkAction::Destination("section.1".into()));
 }
 
+/// A bordered link around one rule, followed by a second rule outside it.
+fn bordered_link_xdv(open: &str) -> Arc<[u8]> {
+    let mut xdv = XdvBuilder::new(1000);
+    xdv.begin_page();
+    xdv.special(open)
+        .set_rule(655_360, 1_310_720)
+        .special("pdf:eann")
+        .set_rule(655_360, 655_360)
+        .end_page();
+    Arc::from(xdv.finish())
+}
+
+#[test]
+fn a_link_border_is_stroked_inside_its_rectangle_over_the_page() {
+    let mut renderer = HotRenderer::new(());
+    let analysis = renderer
+        .analyze(bordered_link_xdv(
+            "pdf:bann<</Border[0 0 2]/C[1 0 0]/A<</S/GoTo/D(a)>>>>",
+        ))
+        .unwrap();
+
+    let [
+        DrawOperation::Rule { .. },
+        DrawOperation::Rule { .. },
+        DrawOperation::PathStroke {
+            path,
+            style,
+            transform,
+            color,
+        },
+    ] = analysis.plans[0].operations.as_slice()
+    else {
+        panic!("expected two rules under one border stroke");
+    };
+    let [link] = analysis.pages()[0].links.as_slice() else {
+        panic!("expected exactly one link");
+    };
+    let rect = link.rect;
+    assert_eq!(
+        path.commands,
+        [PathCommand::Rect(
+            rect.left + 1.0,
+            rect.top + 1.0,
+            rect.right - 1.0,
+            rect.bottom - 1.0
+        )]
+    );
+    assert_eq!(*style, StrokeStyle::solid(2.0));
+    assert_eq!(*transform, Matrix::IDENTITY);
+    assert_eq!(*color, Color::rgb(1.0, 0.0, 0.0));
+}
+
+#[test]
+fn a_link_into_another_file_draws_its_border_without_a_click_target() {
+    let mut renderer = HotRenderer::new(());
+    let analysis = renderer
+        .analyze(bordered_link_xdv(
+            "pdf:bann<</C[1 0 0]/A<</S/GoToR/F(other.pdf)/D(a)>>>>",
+        ))
+        .unwrap();
+
+    assert!(analysis.pages()[0].links.is_empty());
+    assert!(matches!(
+        analysis.plans[0].operations.last(),
+        Some(DrawOperation::PathStroke { .. })
+    ));
+}
+
+#[test]
+fn an_underline_border_runs_along_the_bottom_of_the_link() {
+    let mut renderer = HotRenderer::new(());
+    let analysis = renderer
+        .analyze(bordered_link_xdv(
+            "pdf:bann<</BS<</W 1/S/U>>/C[0 0 1]/A<</S/GoTo/D(a)>>>>",
+        ))
+        .unwrap();
+
+    let Some(DrawOperation::PathStroke { path, .. }) = analysis.plans[0].operations.last() else {
+        panic!("expected the border stroke last");
+    };
+    let rect = analysis.pages()[0].links[0].rect;
+    assert_eq!(
+        path.commands,
+        [
+            PathCommand::MoveTo(rect.left, rect.bottom - 0.5),
+            PathCommand::LineTo(rect.right, rect.bottom - 0.5),
+        ]
+    );
+}
+
+#[test]
+fn a_link_around_native_text_spans_the_font_line_height() {
+    let mut define = vec![252];
+    define.extend(0i32.to_be_bytes());
+    define.extend((10i32 << 16).to_be_bytes());
+    define.extend(0u16.to_be_bytes());
+    define.push(4);
+    define.extend(b"font");
+    define.extend(0u32.to_be_bytes());
+    let mut glyphs = vec![253];
+    glyphs.extend((5i32 << 16).to_be_bytes());
+    glyphs.extend(1u16.to_be_bytes());
+    glyphs.extend(0i32.to_be_bytes());
+    glyphs.extend(0i32.to_be_bytes());
+    glyphs.extend(34u16.to_be_bytes());
+    let mut xdv = XdvBuilder::new(1000);
+    xdv.begin_page();
+    xdv.raw(&define)
+        .special("pdf:bann<</A<</S/GoTo/D(a)>>>>")
+        .raw(&glyphs)
+        .special("pdf:eann")
+        .end_page();
+    let font = include_bytes!("../../../../tests/assets/Inconsolatazi4-Regular.otf");
+    let mut renderer = HotRenderer::new(MutableResources(RefCell::new(font.to_vec())));
+    let analysis = renderer.analyze(Arc::from(xdv.finish())).unwrap();
+
+    let [link] = analysis.pages()[0].links.as_slice() else {
+        panic!("expected exactly one link");
+    };
+    // `hhea` gives 835 above and 177 below the baseline, per 1000 units of the 10 pt size.
+    assert_eq!(link.rect.top, 72.0 - crate::units::sp_to_bp(547_225));
+    assert_eq!(link.rect.bottom, 72.0 + crate::units::sp_to_bp(115_998));
+}
+
 #[test]
 fn a_link_changes_a_page_that_looks_otherwise_identical() {
     let mut renderer = HotRenderer::new(());

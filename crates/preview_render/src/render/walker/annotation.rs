@@ -1,9 +1,13 @@
 //! Link rectangles accumulated between `pdf:bann` and `pdf:eann`.
 
-use crate::links::{Link, LinkAction, RectBp, link_action, parse_annotation};
+use crate::backend::{Matrix, Path, PathCommand};
+use crate::links::{
+    BorderShape, Link, LinkAction, LinkBorder, RectBp, link_action, link_border, parse_annotation,
+};
 use crate::resource::ResourceProvider;
+use crate::sfnt;
 
-use super::Walker;
+use super::{DrawOperation, Walker};
 
 /// Link box extent above the baseline, as a fraction of the font size.
 const LINK_ASCENT: f32 = 0.75;
@@ -11,17 +15,42 @@ const LINK_ASCENT: f32 = 0.75;
 /// Link box extent below the baseline, as a fraction of the font size.
 const LINK_DESCENT: f32 = 0.25;
 
-pub(super) fn ascent(size: i32) -> i32 {
-    (size as f32 * LINK_ASCENT) as i32
+/// How far a native font's glyphs reach a link box around the baseline, in DVI units.
+#[derive(Clone, Copy)]
+pub(super) struct LinkExtent {
+    pub(super) above: i32,
+    pub(super) below: i32,
 }
 
-pub(super) fn descent(size: i32) -> i32 {
-    (size as f32 * LINK_DESCENT) as i32
+impl LinkExtent {
+    /// The font's `hhea` line, as xdvipdfmx boxes links, or a guess from the size.
+    pub(super) fn of_font(program: Option<&[u8]>, face_index: u32, size: i32) -> Self {
+        program
+            .and_then(|bytes| sfnt::line_metrics(bytes, face_index))
+            .and_then(|metrics| {
+                let scale = |units: i16| {
+                    i32::try_from(
+                        i64::from(size) * i64::from(units) / i64::from(metrics.units_per_em),
+                    )
+                    .ok()
+                };
+                Some(Self {
+                    above: scale(metrics.ascender)?,
+                    below: scale(metrics.descender)?.checked_neg()?,
+                })
+            })
+            .unwrap_or(Self {
+                above: (size as f32 * LINK_ASCENT) as i32,
+                below: (size as f32 * LINK_DESCENT) as i32,
+            })
+    }
 }
 
-/// A link whose extent is whatever gets typeset before its `pdf:eann`.
+/// An annotation whose extent is whatever gets typeset before its `pdf:eann`.
 pub(super) struct OpenLink {
-    action: LinkAction,
+    /// Where a click goes, when it goes somewhere in this preview's reach.
+    action: Option<LinkAction>,
+    border: Option<LinkBorder>,
     /// One rectangle per line the link was broken across.
     closed: Vec<RectBp>,
     current: Option<LinkLine>,
@@ -104,17 +133,23 @@ impl<P: ResourceProvider> Walker<'_, P> {
         )
     }
 
-    /// Begin a link if this annotation dictionary goes somewhere.
+    /// Begin a link if this annotation dictionary goes somewhere or paints a border.
     pub(super) fn begin_link(&mut self, args: &str, x: i32, y: i32) {
         // A dangling `pdf:bann` would otherwise absorb the rest of the page.
         self.close_link();
 
-        let Some(action) = parse_annotation(args).as_ref().and_then(link_action) else {
+        let Some(annotation) = parse_annotation(args) else {
             return;
         };
+        let action = link_action(&annotation);
+        let border = link_border(&annotation);
+        if action.is_none() && border.is_none() {
+            return;
+        }
 
         self.open_link = Some(OpenLink {
             action,
+            border,
             closed: Vec::new(),
             // The special sits exactly at the left edge of what it introduces.
             current: Some(LinkLine {
@@ -131,19 +166,47 @@ impl<P: ResourceProvider> Walker<'_, P> {
         };
         open.closed
             .extend(open.current.take().map(|line| line.rect));
+        open.closed
+            .retain(|rect| rect.right > rect.left && rect.bottom > rect.top);
 
         let Ok(page) = self.page_mut() else {
             return;
         };
-
-        for rect in open.closed {
-            if rect.right <= rect.left || rect.bottom <= rect.top {
-                continue;
-            }
-            page.links.push(Link {
+        if let Some(action) = open.action {
+            page.links.extend(open.closed.iter().map(|&rect| Link {
                 rect,
-                action: open.action.clone(),
-            });
+                action: action.clone(),
+            }));
         }
+        if let Some(border) = open.border {
+            self.link_borders.extend(
+                open.closed
+                    .into_iter()
+                    .map(|rect| border_stroke(border, rect)),
+            );
+        }
+    }
+}
+
+/// The border a viewer paints inside a link's rectangle.
+fn border_stroke(border: LinkBorder, rect: RectBp) -> DrawOperation {
+    let inset = border.style.width / 2.0;
+    let commands = match border.shape {
+        BorderShape::Box => vec![PathCommand::Rect(
+            rect.left + inset,
+            rect.top + inset,
+            rect.right - inset,
+            rect.bottom - inset,
+        )],
+        BorderShape::Underline => vec![
+            PathCommand::MoveTo(rect.left, rect.bottom - inset),
+            PathCommand::LineTo(rect.right, rect.bottom - inset),
+        ],
+    };
+    DrawOperation::PathStroke {
+        path: Path { commands },
+        style: border.style,
+        transform: Matrix::IDENTITY,
+        color: border.color,
     }
 }
