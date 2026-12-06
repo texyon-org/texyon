@@ -93,7 +93,8 @@ fn make(source: &Path, target: &Target, renames: Option<&Path>) -> Result<Comman
         Target::Native => "-fPIC".to_owned(),
         Target::Wasm(sdk) => sdk.cflags(),
     };
-    cflags.push_str(" -DTOFU_CJK -DFZ_ENABLE_JS=0 -DFZ_ENABLE_OCR_OUTPUT=0");
+    // Without ICC, device colors convert as in xdvipdfmx's viewers and the Windows port.
+    cflags.push_str(" -DTOFU_CJK -DFZ_ENABLE_JS=0 -DFZ_ENABLE_OCR_OUTPUT=0 -DFZ_ENABLE_ICC=0");
     if let Some(renames) = renames {
         cflags.push_str(&format!(" -include {}", renames.display()));
     }
