@@ -13,3 +13,11 @@ latex2e/required/latex-lab/testfiles-graphic/graphic-009-rotatebox	the preview i
 latex2e/required/latex-lab/testfiles-graphic/graphic-011-picture	the preview ignores ExtGState opacity, so half-transparent images draw opaque
 latex2e/required/latex-lab/testfiles-graphic/graphic-012-scale	the preview ignores ExtGState opacity, so half-transparent images draw opaque
 latex2e/required/latex-lab/testfiles-graphic/graphic-faults	the preview ignores ExtGState opacity, so half-transparent images draw opaque
+docs/xref_hyperref	mutool skips Link annotations, so the reference lacks the hyperref link borders the preview draws as viewers do
+latex2e/required/firstaid/testfiles/firstaid-cleveref	mutool skips Link annotations, so the reference lacks the hyperref link borders the preview draws as viewers do
+latex2e/required/tools/testfiles-search/tlb-varioref-003	mutool skips Link annotations, so the reference lacks the hyperref link borders the preview draws as viewers do
+latex2e/required/tools/testfiles-search/tlb-varioref-004	mutool skips Link annotations, so the reference lacks the hyperref link borders the preview draws as viewers do
+latex2e/required/tools/testfiles-search/tlb-varioref-005	mutool skips Link annotations, so the reference lacks the hyperref link borders the preview draws as viewers do
+latex2e/required/tools/testfiles-search/xr-newlabel-2	mutool skips Link annotations, so the reference lacks the hyperref link borders the preview draws as viewers do
+latex2e/required/tools/testfiles-search/xr-newlabel-3	mutool skips Link annotations, so the reference lacks the hyperref link borders the preview draws as viewers do
+latex2e/required/tools/testfiles-search/xr-newlabel-4	mutool skips Link annotations, so the reference lacks the hyperref link borders the preview draws as viewers do
