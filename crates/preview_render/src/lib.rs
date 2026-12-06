@@ -14,6 +14,7 @@ mod fontmap;
 mod links;
 mod pagesize;
 mod pdfcode;
+mod pdfsyntax;
 mod render;
 mod resource;
 #[cfg(test)]

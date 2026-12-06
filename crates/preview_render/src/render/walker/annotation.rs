@@ -1,6 +1,6 @@
 //! Link rectangles accumulated between `pdf:bann` and `pdf:eann`.
 
-use crate::links::{Link, LinkAction, RectBp, parse_link_action};
+use crate::links::{Link, LinkAction, RectBp, link_action, parse_annotation};
 use crate::resource::ResourceProvider;
 
 use super::Walker;
@@ -109,7 +109,7 @@ impl<P: ResourceProvider> Walker<'_, P> {
         // A dangling `pdf:bann` would otherwise absorb the rest of the page.
         self.close_link();
 
-        let Some(action) = parse_link_action(args) else {
+        let Some(action) = parse_annotation(args).as_ref().and_then(link_action) else {
             return;
         };
 

@@ -62,6 +62,29 @@ pub struct StrokeStyle {
     pub dash_phase: f32,
 }
 
+impl StrokeStyle {
+    /// A solid line with PDF's initial joins, caps and miter limit.
+    pub(crate) fn solid(width: f32) -> Self {
+        Self {
+            width,
+            join: 0,
+            cap: 0,
+            miter_limit: 10.0,
+            dash: [0.0; 4],
+            dash_len: 0,
+            dash_phase: 0.0,
+        }
+    }
+
+    /// Dash with the first four entries of `dash`, or solid when it is empty.
+    pub(crate) fn set_dash(&mut self, dash: &[f32], phase: f32) {
+        self.dash_len = dash.len().min(self.dash.len());
+        self.dash = [0.0; 4];
+        self.dash[..self.dash_len].copy_from_slice(&dash[..self.dash_len]);
+        self.dash_phase = phase;
+    }
+}
+
 impl Matrix {
     pub(crate) const IDENTITY: Self = Self {
         a: 1.0,

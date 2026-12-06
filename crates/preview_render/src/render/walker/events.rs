@@ -87,7 +87,9 @@ impl<P: ResourceProvider> XdvEvents for Walker<'_, P> {
             }
             return Ok(());
         }
-        if let Some(image) = trimmed.and_then(parse_image_special) {
+        if let Some(image) =
+            trimmed.and_then(|text| parse_image_special(text, self.state.page_size.magnification()))
+        {
             let transform = image.transform(self.state.pdf_graphics.current_transform(x, y));
             let request = ResourceRequest {
                 kind: image.kind.resource_kind(),
