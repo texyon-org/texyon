@@ -287,12 +287,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" dist/*.vsix --title "VS Code extension ${GITHUB_REF_NAME#vscode-v}" --generate-notes
 
-  # Its validation runs one target at a time for minutes each, so it trails
-  # Open VSX and the GitHub release instead of holding them up.
   marketplace:
     needs: publish
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 15
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -310,24 +308,4 @@ jobs:
             echo "::warning::VSCE_PAT is not set, upload dist/*.vsix to the Marketplace by hand"
             exit 0
           fi
-          version="${GITHUB_REF_NAME#vscode-v}"
-          query='{"filters":[{"criteria":[{"filterType":7,"value":"texyon.texyon"}]}],"flags":1}'
-          vsixes=(dist/*.vsix)
-          for i in "${!vsixes[@]}"; do
-            vsix="${vsixes[$i]}"
-            target="$(basename "$vsix" .vsix)"
-            target="${target#texyon-}"
-            npx -y @vscode/vsce@3.2.1 publish --packagePath "$vsix"
-            (( i + 1 < ${#vsixes[@]} )) || break
-            # The Marketplace drops a target uploaded while another one of the same version is still validating.
-            for _ in $(seq 60); do
-              curl -s -X POST https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery \
-                  -H 'Content-Type: application/json' -H 'Accept: application/json;api-version=7.2-preview.1' -d "$query" \
-                | jq -e --arg v "$version" --arg t "$target" \
-                    '[.results[].extensions[].versions[] | select(.version == $v and .targetPlatform == $t)] | length > 0' >/dev/null \
-                && continue 2
-              sleep 30
-            done
-            echo "::error::$target $version did not appear on the Marketplace within 30 minutes"
-            exit 1
-          done
+          npx -y @vscode/vsce@3.2.1 publish --packagePath dist/*.vsix
