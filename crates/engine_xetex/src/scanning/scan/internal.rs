@@ -878,16 +878,15 @@ pub(crate) fn find_font_dimen(
             false
         } else {
             // Only the most recently loaded font can grow its parameters, as in WEB.
-            while st.fonts.param_count(f) < n {
-                if st.fonts.fmem_ptr == st.fonts.font_mem_size {
-                    return Err(Abort::Overflow {
-                        capacity: Capacity::FontMemory,
-                        n: st.fonts.font_mem_size,
-                    });
-                }
-                st.fonts.params[f].grow();
-                st.fonts.fmem_ptr += 1;
+            let added = n - st.fonts.param_count(f);
+            if added > st.fonts.font_mem_size - st.fonts.fmem_ptr {
+                return Err(Abort::Overflow {
+                    capacity: Capacity::FontMemory,
+                    n: st.fonts.font_mem_size,
+                });
             }
+            st.fonts.params[f].grow_to(n);
+            st.fonts.fmem_ptr += added;
             true
         }
     };

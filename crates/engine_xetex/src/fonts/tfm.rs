@@ -319,10 +319,16 @@ impl FontParams {
         }
     }
 
-    pub(crate) fn grow(&mut self) {
-        let mut values = self.0.to_vec();
-        values.push(Scaled::ZERO);
-        self.0 = values.into();
+    /// Adds zero parameters up to parameter `n`.
+    pub(crate) fn grow_to(&mut self, n: i32) {
+        let Ok(len) = usize::try_from(n) else {
+            return;
+        };
+        if len > self.0.len() {
+            let mut values = self.0.to_vec();
+            values.resize(len, Scaled::ZERO);
+            self.0 = values.into();
+        }
     }
 
     pub(crate) fn as_slice(&self) -> &[Scaled] {
