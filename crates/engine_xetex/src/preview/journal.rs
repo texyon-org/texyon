@@ -11,6 +11,7 @@ use bytemuck::{Pod, Zeroable};
 
 use crate::base::cmd::Cmd;
 use crate::base::command::Command;
+use crate::fonts::FontDelta;
 use crate::memory::mem::MemDelta;
 use crate::state::EngineState;
 use crate::tables::eqtb::EqtbDelta;
@@ -98,6 +99,7 @@ journaled_fields! {
     pub(crate) struct EngineDelta for EngineState<'_> {
         mem: MemDelta,
         eqtb: EqtbDelta,
+        fonts: FontDelta,
     }
 }
 

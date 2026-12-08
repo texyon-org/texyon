@@ -690,7 +690,7 @@ pub(super) fn prefixed_command(st: &mut EngineState) -> Result<(), Abort> {
             scan_optional_equals(st)?;
             let d = scan_dimen(st, false)?;
             if let Some((f, n)) = dimen
-                && !st.fonts.params[f].set(n, d)
+                && !st.fonts.set_param(f, n, d)
             {
                 return Err(Abort::Confusion("font dimen"));
             }

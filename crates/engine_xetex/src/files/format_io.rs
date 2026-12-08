@@ -28,8 +28,8 @@ use crate::engine::{POOL_FREE, STRINGS_FREE};
 use crate::files::io::{make_name_string, pack_job_name};
 use crate::files::output_file::OutputFile;
 use crate::fonts::tfm::{
-    CharInfo, CharTag, ExtIdx, ExtRecipe, FontMetrics, FontParams, LigKernAction, LigKernIdx,
-    LigKernStep, LigOp, TfmMetrics,
+    CharInfo, CharTag, ExtIdx, ExtRecipe, FontMetrics, LigKernAction, LigKernIdx, LigKernStep,
+    LigOp, TfmMetrics,
 };
 use crate::fonts::{AAT_FONT_FLAG, LigChar, OTGR_FONT_FLAG, PerFont};
 use crate::memory::glue_store::{GlueSpec, GlueSpecId, GlueStore, STATIC_SPECS};
@@ -1022,11 +1022,12 @@ fn font_info<S: FmtStream>(s: &mut S, st: &mut EngineState) -> Result<(), Abort>
     )?;
     s.items(fonts_of(&mut fonts.font_bc, last))?;
     s.items(fonts_of(&mut fonts.font_ec, last))?;
-    for (metrics, params) in fonts_of(&mut fonts.metrics, last)
-        .iter_mut()
-        .zip(fonts_of(&mut fonts.params, last))
-    {
-        font_metrics(s, metrics, params)?;
+    for f in iter::once(NULL_FONT).chain(last.loaded()) {
+        let mut params = fonts.params_of(f).to_vec();
+        font_metrics(s, &mut fonts.metrics[f], &mut params)?;
+        if S::LOADING {
+            fonts.push_params(f, params);
+        }
     }
     let glue = fonts_of(&mut fonts.font_glue, last);
     let mut links: Vec<i32> = glue
@@ -1080,7 +1081,7 @@ fn counted_items<S: FmtStream, T: FmtItem>(
 fn font_metrics<S: FmtStream>(
     s: &mut S,
     metrics: &mut FontMetrics,
-    params: &mut FontParams,
+    params: &mut Vec<Scaled>,
 ) -> Result<(), Abort> {
     let mut native = i32::from(matches!(metrics, FontMetrics::Native { .. }));
     s.int_in(&mut native, 0, 1)?;
@@ -1123,12 +1124,7 @@ fn font_metrics<S: FmtStream>(
             *metrics = FontMetrics::Tfm(Rc::new(tfm));
         }
     }
-    let mut values = params.as_slice().to_vec();
-    counted_items(s, &mut values, SUP_FONT_MEM_SIZE, Scaled::ZERO)?;
-    if S::LOADING {
-        *params = FontParams::new(values);
-    }
-    Ok(())
+    counted_items(s, params, SUP_FONT_MEM_SIZE, Scaled::ZERO)
 }
 
 /// Rejects a format whose eqtb names a font it does not load.
@@ -1485,19 +1481,19 @@ mod tests {
         )
         .expect("consistent metrics");
         let metrics = FontMetrics::Tfm(Rc::new(metrics));
-        let params = FontParams::new(vec![pt(3), Scaled::ZERO, pt(-4)]);
+        let params = [pt(3), Scaled::ZERO, pt(-4)];
 
         let mut src = font_state();
         src.fonts.font_ptr = NULL_FONT;
         src.fonts.metrics[NULL_FONT] = metrics.clone();
-        src.fonts.params[NULL_FONT] = params.clone();
+        src.fonts.push_params(NULL_FONT, params);
         let mut dump = VecDump::default();
         font_info(&mut dump, &mut src).expect("dump");
 
         let mut dst = font_state();
         font_info(&mut SliceUndump(&dump.0), &mut dst).expect("load");
         assert_eq!(dst.fonts.metrics[NULL_FONT], metrics);
-        assert_eq!(dst.fonts.params[NULL_FONT], params);
+        assert_eq!(dst.fonts.params_of(NULL_FONT), params);
     }
 
     #[test]

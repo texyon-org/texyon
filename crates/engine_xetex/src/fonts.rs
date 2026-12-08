@@ -15,9 +15,10 @@ use crate::fonts::ext::{
     NativeFontMetrics, aat_get_font_metrics, apply_tfm_font_mapping, find_native_font,
     load_mapping_file, loaded_font_design_size, ot_get_font_metrics, split_tfm_font_mapping,
 };
-use crate::fonts::tfm::{ExtIdx, FontMetrics, FontParams, TfmError, TfmMetrics};
+use crate::fonts::tfm::{ExtIdx, FontMetrics, TfmError, TfmMetrics};
 use crate::memory::mem::MemState;
 use crate::memory::node::{NativeWordNode, NodePtr, WhatsitSubtype};
+use crate::preview::journal::{JournaledVec, WordDelta, journaled_fields};
 use crate::print::errors::{Abort, OrConfusion};
 use crate::print::{
     CsName, TexPrint, begin_diagnostic, char_warning, end_diagnostic, print, print_char, print_int,
@@ -518,7 +519,7 @@ impl FontState {
     ) -> FontId {
         let f = self.font_ptr.next();
         self.metrics[f] = FontMetrics::Tfm(Rc::new(tfm.metrics));
-        self.params[f] = FontParams::new(tfm.params);
+        self.push_params(f, tfm.params);
         self.font_check[f] = tfm.check;
         self.font_dsize[f] = tfm.design_size;
         self.font_size[f] = tfm.size;
@@ -563,7 +564,7 @@ impl FontState {
             ascent: metrics.ascent,
             descent: metrics.descent,
         };
-        self.params[font_ptr] = FontParams::new(vec![Scaled::ZERO; num_font_dimens]);
+        self.push_params(font_ptr, std::iter::repeat_n(Scaled::ZERO, num_font_dimens));
         self.font_bc[font_ptr] = 0;
         self.font_ec[font_ptr] = 65_535;
         self.font_used[font_ptr] = false;
@@ -660,7 +661,9 @@ fn load_native_font(st: &mut EngineState, font: FontSpec, name: &[u8]) -> Result
             params.push(st.fonts.get_ot_math_constant(font_ptr, k));
         }
     }
-    st.fonts.params[font_ptr] = FontParams::new(params);
+    for (n, value) in (1..).zip(params) {
+        st.fonts.set_param(font_ptr, n, value);
+    }
     st.fonts.fmem_ptr += words;
 
     let staged_mapping = st.fonts.loaded_font_mapping.take();
@@ -704,7 +707,9 @@ pub(crate) struct FontState {
     pub hyphen_char: PerFont<i32>,
     pub skew_char: PerFont<i32>,
     pub metrics: PerFont<FontMetrics>,
-    pub params: PerFont<FontParams>,
+    /// Every font's `\fontdimen` words, WEB's `font_info` at `param_base`.
+    pub params: JournaledVec<Scaled>,
+    pub param_span: PerFont<ParamSpan>,
     pub cp_codes: ProtrusionCodes,
     /// Glyph bounds in TeX points, valid for the fonts through `font_ptr`.
     pub glyph_bboxes: RefCell<BTreeMap<(FontId, u16), texyon_xetex_layout::GlyphBBox>>,
@@ -743,22 +748,82 @@ impl Default for FontState {
             hyphen_char: PerFont::default(),
             skew_char: PerFont::default(),
             metrics: PerFont::default(),
-            params: PerFont::default(),
+            params: JournaledVec::default(),
+            param_span: PerFont::default(),
             cp_codes: ProtrusionCodes::default(),
             glyph_bboxes: RefCell::default(),
         }
     }
 }
 
+journaled_fields! {
+    /// Undoes one epoch of the fonts' parameters.
+    pub(crate) struct FontDelta for FontState {
+        params: WordDelta<Scaled>,
+    }
+}
+
+/// Where a font's parameters sit in [`FontState::params`].
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct ParamSpan {
+    start: usize,
+    len: usize,
+}
+
 impl FontState {
     #[inline]
+    fn param_slot(&self, f: FontId, n: i32) -> Option<usize> {
+        let span = self.param_span[f];
+        let k = usize::try_from(n).ok()?.checked_sub(1)?;
+        (k < span.len).then_some(span.start + k)
+    }
+
+    #[inline]
     pub(crate) fn param(&self, f: FontId, n: i32) -> Scaled {
-        self.params[f].get(n).unwrap_or(Scaled::ZERO)
+        self.param_slot(f, n)
+            .map_or(Scaled::ZERO, |i| self.params[i])
     }
 
     #[inline]
     pub(crate) fn param_count(&self, f: FontId) -> i32 {
-        self.params[f].count()
+        i32::try_from(self.param_span[f].len).unwrap_or(i32::MAX)
+    }
+
+    /// The parameters of `f`, in order.
+    pub(crate) fn params_of(&self, f: FontId) -> &[Scaled] {
+        let span = self.param_span[f];
+        &self.params[span.start..span.start + span.len]
+    }
+
+    /// Sets parameter `n` of `f`, false when the font has no such parameter.
+    pub(crate) fn set_param(&mut self, f: FontId, n: i32, value: Scaled) -> bool {
+        let Some(i) = self.param_slot(f, n) else {
+            return false;
+        };
+        self.params.set(i, value);
+        true
+    }
+
+    /// Appends `values` as the parameters of `f`, the newest font.
+    pub(crate) fn push_params(&mut self, f: FontId, values: impl IntoIterator<Item = Scaled>) {
+        let start = self.params.len();
+        for value in values {
+            self.params.push(value);
+        }
+        self.param_span[f] = ParamSpan {
+            start,
+            len: self.params.len() - start,
+        };
+    }
+
+    /// Grows the newest font's parameters to `n` zero-filled words, which end the arena as in WEB.
+    pub(crate) fn grow_params(&mut self, n: usize) {
+        let span = &mut self.param_span[self.font_ptr];
+        debug_assert_eq!(span.start + span.len, self.params.len());
+        if n > span.len {
+            span.len = n;
+            self.params.grow(span.start + n, Scaled::ZERO);
+        }
     }
 }
 

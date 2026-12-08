@@ -287,55 +287,6 @@ impl Default for FontMetrics {
     }
 }
 
-/// A font's `\fontdimen` parameters, shared between clones until one is written.
-#[derive(Clone, Default, PartialEq, Eq, Hash, Debug)]
-pub(crate) struct FontParams(Rc<[Scaled]>);
-
-impl FontParams {
-    pub(crate) fn new(values: Vec<Scaled>) -> FontParams {
-        FontParams(values.into())
-    }
-
-    pub(crate) fn count(&self) -> i32 {
-        i32::try_from(self.0.len()).unwrap_or(i32::MAX)
-    }
-
-    #[inline]
-    pub(crate) fn get(&self, n: i32) -> Option<Scaled> {
-        let slot = usize::try_from(n).ok()?.checked_sub(1)?;
-        self.0.get(slot).copied()
-    }
-
-    pub(crate) fn set(&mut self, n: i32, v: Scaled) -> bool {
-        let Some(slot) = usize::try_from(n).ok().and_then(|n| n.checked_sub(1)) else {
-            return false;
-        };
-        match Rc::make_mut(&mut self.0).get_mut(slot) {
-            Some(p) => {
-                *p = v;
-                true
-            }
-            None => false,
-        }
-    }
-
-    /// Adds zero parameters up to parameter `n`.
-    pub(crate) fn grow_to(&mut self, n: i32) {
-        let Ok(len) = usize::try_from(n) else {
-            return;
-        };
-        if len > self.0.len() {
-            let mut values = self.0.to_vec();
-            values.resize(len, Scaled::ZERO);
-            self.0 = values.into();
-        }
-    }
-
-    pub(crate) fn as_slice(&self) -> &[Scaled] {
-        &self.0
-    }
-}
-
 pub(crate) enum TfmError {
     Bad,
     OutOfMemory,

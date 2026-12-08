@@ -885,7 +885,8 @@ pub(crate) fn find_font_dimen(
                     n: st.fonts.font_mem_size,
                 });
             }
-            st.fonts.params[f].grow_to(n);
+            st.fonts
+                .grow_params(usize::try_from(n).or_confusion("font dimen")?);
             st.fonts.fmem_ptr += added;
             true
         }

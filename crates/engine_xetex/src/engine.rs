@@ -31,8 +31,8 @@ use crate::files::io::{
     close_files_and_terminate, init_io, open_log_file, reopen_resident_outputs, start_input,
     u_close,
 };
-use crate::fonts::tfm::{FontMetrics, FontParams};
-use crate::fonts::{FontState, LigChar, PerFont};
+use crate::fonts::tfm::FontMetrics;
+use crate::fonts::{FontState, LigChar, ParamSpan, PerFont};
 use crate::memory::mem::{
     CONTRIB_HEAD, END_SPAN, FIL_GLUE, FIL_NEG_GLUE, FILL_GLUE, FIXED_HEADS, FreeLists, PAGE_HEAD,
     PAGE_INS_HEAD, RESERVED_WORDS, SS_GLUE, ZERO_GLUE,
@@ -563,7 +563,8 @@ impl FontState {
         self.hyphen_char = PerFont::filled(len, 0);
         self.skew_char = PerFont::filled(len, 0);
         self.metrics = PerFont::filled(len, FontMetrics::default());
-        self.params = PerFont::filled(len, FontParams::default());
+        self.params = JournaledVec::default();
+        self.param_span = PerFont::filled(len, ParamSpan::default());
     }
 }
 
@@ -777,7 +778,7 @@ pub(crate) fn initialize_engine(
         fonts.font_ec[f] = 0;
         fonts.font_glue[f] = None;
         fonts.metrics[f] = FontMetrics::default();
-        fonts.params[f] = FontParams::new(vec![Scaled::ZERO; 7]);
+        fonts.push_params(f, [Scaled::ZERO; 7]);
     }
 
     st.fonts.font_used = PerFont::filled(st.fonts.font_max.index() + 1, false);
@@ -931,7 +932,8 @@ pub(crate) fn cleanup(st: &mut EngineState) {
     fonts.hyphen_char = PerFont::default();
     fonts.skew_char = PerFont::default();
     fonts.metrics = PerFont::default();
-    fonts.params = PerFont::default();
+    fonts.params = JournaledVec::default();
+    fonts.param_span = PerFont::default();
 
     let hyph = &mut st.hyph;
     hyph.hyph_word = Vec::new();

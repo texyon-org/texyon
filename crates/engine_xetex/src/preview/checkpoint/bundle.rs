@@ -14,8 +14,8 @@ use crate::build::extension::SourceSpecials;
 use crate::build::hyphenation::{HyphState, TriePtr};
 use crate::build::main_control::InterCharState;
 use crate::ffi::teckit_icu::FontMappingHandle;
-use crate::fonts::tfm::{FontMetrics, FontParams};
-use crate::fonts::{FontEngineHandle, FontState, LigChar, ProtrusionCodes};
+use crate::fonts::tfm::FontMetrics;
+use crate::fonts::{FontEngineHandle, FontState, LigChar, ParamSpan, ProtrusionCodes};
 use crate::memory::glue_store::{GlueSpecId, GlueStoreMarks};
 use crate::memory::glyph_arena::GlyphBlobArena;
 use crate::memory::mem::{FreeLists, MemState};
@@ -539,6 +539,7 @@ font_arrays! {
     font_used: bool,
     hyphen_char: i32,
     skew_char: i32,
+    param_span: ParamSpan,
 }
 
 struct FontBundle {
@@ -555,7 +556,7 @@ struct FontBundle {
     arrays: FontArrays,
     engines: Vec<Option<Rc<FontEngineHandle>>>,
     metrics: Vec<FontMetrics>,
-    params: Vec<FontParams>,
+    param_words: usize,
     mappings: Vec<Option<Arc<FontMappingHandle>>>,
     cp_codes: ProtrusionCodes,
 }
@@ -594,6 +595,7 @@ impl FontBundle {
             skew_char: _,
             metrics,
             params,
+            param_span: _,
             cp_codes,
             glyph_bboxes: _,
         } = src;
@@ -612,7 +614,7 @@ impl FontBundle {
             arrays: FontArrays::capture(src, count),
             engines: live_prefix(font_layout_engine.as_slice(), count),
             metrics: live_prefix(metrics.as_slice(), count),
-            params: live_prefix(params.as_slice(), count),
+            param_words: params.len(),
             mappings: live_prefix(font_mapping.as_slice(), count),
             cp_codes: cp_codes.clone(),
         }
@@ -623,12 +625,12 @@ impl FontBundle {
             dst.font_layout_engine[f] = None;
             dst.font_mapping[f] = None;
             dst.metrics[f] = FontMetrics::default();
-            dst.params[f] = FontParams::default();
+            dst.param_span[f] = ParamSpan::default();
         }
         dst.font_layout_engine.as_mut_slice()[..self.engines.len()].clone_from_slice(&self.engines);
         dst.font_mapping.as_mut_slice()[..self.mappings.len()].clone_from_slice(&self.mappings);
         dst.metrics.as_mut_slice()[..self.metrics.len()].clone_from_slice(&self.metrics);
-        dst.params.as_mut_slice()[..self.params.len()].clone_from_slice(&self.params);
+        dst.params.restore_len(self.param_words);
         // The ICU iterator points into transient text and is rebuilt lazily.
         dst.release_linebreak_state();
         // Slots reused after the checkpoint may have emitted font definitions
@@ -660,7 +662,6 @@ impl FontBundle {
         self.arrays.allocated_bytes()
             + vec_bytes(&self.engines)
             + vec_bytes(&self.metrics)
-            + vec_bytes(&self.params)
             + vec_bytes(&self.mappings)
     }
 }
@@ -831,6 +832,7 @@ mod tests {
     use crate::memory::glyph_arena::{FixedPoint, GlyphBlob};
     use crate::memory::mem::RESERVED_WORDS;
     use crate::memory::mem_types::zeroed_vec;
+    use crate::preview::journal::Journaled;
     use crate::scanning::input::{InputBuffer, InputSlot};
     use crate::tables::save::Saved;
 
@@ -936,7 +938,7 @@ mod tests {
             font_layout_engine: PerFont::filled(4, None),
             font_mapping: PerFont::filled(4, None),
             metrics: PerFont::filled(4, FontMetrics::default()),
-            params: PerFont::filled(4, FontParams::default()),
+            param_span: PerFont::filled(4, ParamSpan::default()),
             font_used: PerFont::filled(4, false),
             font_ptr: FontId::new(1),
             ..Default::default()
@@ -953,6 +955,38 @@ mod tests {
     }
 
     #[test]
+    fn font_params_rewind_through_the_journal() {
+        let f = FontId::new(1);
+        let pt = |v: i32| Scaled::from_raw(v * 65_536);
+        let mut fonts = FontState {
+            font_layout_engine: PerFont::filled(2, None),
+            font_mapping: PerFont::filled(2, None),
+            metrics: PerFont::filled(2, FontMetrics::default()),
+            param_span: PerFont::filled(2, ParamSpan::default()),
+            font_used: PerFont::filled(2, false),
+            font_ptr: f,
+            ..Default::default()
+        };
+        fonts.push_params(f, [pt(1), pt(2)]);
+        Journaled::arm(&mut fonts);
+        let checkpoint = FontBundle::capture(&fonts);
+
+        assert!(fonts.set_param(f, 2, pt(9)));
+        fonts.grow_params(5);
+        assert!(fonts.set_param(f, 5, pt(7)));
+        assert_eq!(fonts.params_of(f), [pt(1), pt(9), pt(0), pt(0), pt(7)]);
+        let delta = Journaled::seal(&mut fonts);
+        Journaled::apply(&mut fonts, &delta);
+        checkpoint.restore(&mut fonts);
+
+        assert_eq!(fonts.params_of(f), [pt(1), pt(2)]);
+        assert_eq!(fonts.param(f, 3), Scaled::ZERO);
+        assert!(!fonts.set_param(f, 3, pt(4)));
+        fonts.grow_params(3);
+        assert_eq!(fonts.params.len(), 3);
+    }
+
+    #[test]
     fn font_restore_rolls_back_protrusion_codes_and_stale_glyph_bounds() {
         use texyon_xetex_layout::GlyphBBox;
 
@@ -960,7 +994,7 @@ mod tests {
             font_layout_engine: PerFont::filled(4, None),
             font_mapping: PerFont::filled(4, None),
             metrics: PerFont::filled(4, FontMetrics::default()),
-            params: PerFont::filled(4, FontParams::default()),
+            param_span: PerFont::filled(4, ParamSpan::default()),
             font_used: PerFont::filled(4, false),
             font_ptr: FontId::new(1),
             ..Default::default()

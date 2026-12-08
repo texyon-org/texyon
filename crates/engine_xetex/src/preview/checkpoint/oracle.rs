@@ -299,9 +299,7 @@ fn digest_fonts(st: &EngineState) -> u64 {
     for metrics in fonts.metrics.as_slice().iter().take(font_count) {
         Hash::hash(metrics, &mut h);
     }
-    for params in fonts.params.as_slice().iter().take(font_count) {
-        Hash::hash(params, &mut h);
-    }
+    Hash::hash(&fonts.params[..], &mut h);
     for engine in fonts.font_layout_engine.as_slice().iter().take(font_count) {
         h.word(u64::from(engine.is_some()));
     }
