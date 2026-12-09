@@ -60,6 +60,8 @@ pub(crate) struct FenceController {
     next_clock: u64,
     next_source_bytes: usize,
     pending_fences: Vec<(SourcePath, Vec<usize>)>,
+    /// The sources' move count when `pending_fences` was last checked.
+    checked_moves: Option<u64>,
     horizon_last: Option<usize>,
     horizon_deadline: Option<Instant>,
     /// Pages shipped when the deadline was last checked, from the first check on.
@@ -99,6 +101,7 @@ impl FenceController {
             next_clock: current_clock.saturating_add(PERIODIC_FENCE_TOKENS),
             next_source_bytes: observed_bytes.saturating_add(FIRST_PERIODIC_FENCE_SOURCE_BYTES),
             pending_fences,
+            checked_moves: None,
             horizon_last,
             horizon_deadline,
             deadline_pages: None,
@@ -133,16 +136,20 @@ impl FenceController {
             allow_periodic_or_horizon && self.horizon_last.is_some_and(|last| shipped > last);
         let replay = state.io.replay.as_ref();
         let mut protected = false;
-        for (path, fences) in &mut self.pending_fences {
-            let Some(position) = replay.and_then(|replay| replay.open_position(path)) else {
-                continue;
-            };
-            if fences.first().is_some_and(|offset| position >= *offset) {
-                fences.retain(|offset| *offset > position);
-                protected = true;
+        let moves = replay.map(ReplaySources::moves);
+        if !self.pending_fences.is_empty() && moves != self.checked_moves {
+            self.checked_moves = moves;
+            for (path, fences) in &mut self.pending_fences {
+                let Some(position) = replay.and_then(|replay| replay.open_position(path)) else {
+                    continue;
+                };
+                if fences.first().is_some_and(|offset| position >= *offset) {
+                    fences.retain(|offset| *offset > position);
+                    protected = true;
+                }
             }
+            self.pending_fences.retain(|(_, fences)| !fences.is_empty());
         }
-        self.pending_fences.retain(|(_, fences)| !fences.is_empty());
         let observed_bytes = replay.map_or(0, ReplaySources::observed_bytes);
         let periodic_due = allow_periodic_or_horizon
             && (state.scanner.logical_clock >= self.next_clock

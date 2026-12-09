@@ -20,6 +20,8 @@ pub(crate) struct ReplaySources {
     /// Cumulative source bytes observed by the byte channels. Unlike the token
     /// clock, this stays still while TeX expands already-read tokens.
     observed: usize,
+    /// Counts every change to which inputs are open or where they stand.
+    moves: u64,
 }
 
 /// One byte channel. Fences capture the whole table by cloning it.
@@ -70,6 +72,7 @@ impl ReplaySources {
             last_path: None,
             written,
             observed: 0,
+            moves: 0,
         }
     }
 
@@ -116,6 +119,7 @@ impl ReplaySources {
             });
         }
         self.inputs = restored;
+        self.moves += 1;
         self.observed = checkpoints
             .iter()
             .fold(0usize, |total, input| total.saturating_add(input.seen));
@@ -124,6 +128,12 @@ impl ReplaySources {
 
     pub(crate) fn observed_bytes(&self) -> usize {
         self.observed
+    }
+
+    /// Changes whenever an input opens, closes or moves, so a caller can skip
+    /// rereading positions that cannot have changed.
+    pub(crate) fn moves(&self) -> u64 {
+        self.moves
     }
 
     pub(crate) fn open_primary(&mut self) -> usize {
@@ -256,10 +266,12 @@ impl ReplaySources {
         if !is_mem(handle) {
             return None;
         }
+        self.moves += 1;
         Some(mem::replace(&mut self.inputs[index(handle)].closed, true))
     }
 
     fn observe_through(&mut self, handle: usize, position: usize) {
+        self.moves += 1;
         let input = &mut self.inputs[index(handle)];
         let newly_observed = position.saturating_sub(input.seen);
         input.seen = input.seen.max(position);
@@ -267,6 +279,7 @@ impl ReplaySources {
     }
 
     fn open(&mut self, (path, bytes, identity): ResolvedSource) -> usize {
+        self.moves += 1;
         self.inputs.push(MemoryInput {
             path: path.clone(),
             bytes,
