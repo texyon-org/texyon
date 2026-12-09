@@ -17,7 +17,7 @@ use crate::fingerprint::page_digest;
 use crate::pagesize::preamble_magnification;
 use crate::resource::{Resource, ResourceIdentity, ResourceProvider};
 use crate::units::{SP_TO_BP, fixed_16_16, sp_to_bp};
-use crate::{Destination, Link, RenderError};
+use crate::{Destination, Link, PageRotation, RenderError};
 
 pub(crate) use plan::{DrawOperation, ImageKind, PagePlan};
 use walker::{FontArtifacts, WalkResume, Walker};
@@ -61,14 +61,32 @@ pub struct PageFingerprint(pub [u8; 32]);
 pub struct PageVisual {
     /// Renderer-owned visual identity.
     pub fingerprint: PageFingerprint,
-    /// Page size in PostScript big points.
+    /// Displayed page size in PostScript big points.
     pub size_bp: [f32; 2],
+    /// How far the page is turned for display.
+    pub rotation: PageRotation,
     /// Clickable regions, in page coordinates.
     pub links: Vec<Link>,
     /// Named spots on this page that a link can reach.
     pub destinations: Vec<Destination>,
     /// Unsupported constructs the page draws without.
     pub unsupported: UnsupportedSummary,
+}
+
+impl PageVisual {
+    /// Where a y-down point of the typeset page lands on the displayed page.
+    pub fn display_point(&self, point: (f64, f64)) -> (f64, f64) {
+        let typeset_size = self.rotation.turn_size(self.size_bp);
+        self.rotation.matrix(typeset_size).map_point(point)
+    }
+
+    /// Where a point of the displayed page lies on the typeset page.
+    pub fn typeset_point(&self, point: (f64, f64)) -> (f64, f64) {
+        self.rotation
+            .inverse()
+            .matrix(self.size_bp)
+            .map_point(point)
+    }
 }
 
 /// One rendered page payload.
@@ -221,6 +239,7 @@ impl<P: ResourceProvider> HotRenderer<P> {
             pages.push(Arc::new(PageVisual {
                 fingerprint: PageFingerprint(page_digest(&plan)),
                 size_bp: [plan.width_bp, plan.height_bp],
+                rotation: plan.rotation,
                 links: plan.links.clone(),
                 destinations: plan.destinations.clone(),
                 unsupported: plan.unsupported.clone(),

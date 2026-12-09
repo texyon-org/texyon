@@ -2,7 +2,8 @@ use super::*;
 use crate::resource::{ResourceKind, ResourceRequest};
 use crate::testxdv::XdvBuilder;
 use crate::{
-    Color, LinkAction, Matrix, Path, PathCommand, PositionedChar, PositionedGlyph, StrokeStyle,
+    Color, LinkAction, Matrix, Path, PathCommand, PositionedChar, PositionedGlyph, RectBp,
+    StrokeStyle,
 };
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
@@ -202,6 +203,90 @@ fn bracketed_link_xdv(open: &str, close: &str) -> Arc<[u8]> {
         .special(close)
         .end_page();
     Arc::from(xdv.finish())
+}
+
+#[test]
+fn a_page_rotation_turns_that_page_and_its_overlay_only() {
+    let mut xdv = XdvBuilder::new(1000);
+    for put in [
+        "pdf: put @thispage <</Tabs /S>>",
+        "pdf: put @thispage <</Rotate 90>>",
+        "pdf:put @thispage <</Rotate 180>>",
+        "pdf: put @thispage <</Rotate -90>>",
+        "pdf: put @thispage <</Tabs /S>>",
+    ] {
+        xdv.begin_page();
+        xdv.special("pdf:pagesize width 612bp height 792bp")
+            .special("pdf:dest (target) [@thispage /XYZ @xpos @ypos null]")
+            .special("pdf:bann <</A<</S/GoTo/D(target)>>>>")
+            .set_rule(655_360, 1_310_720)
+            .special("pdf:eann")
+            .special(put)
+            .end_page();
+    }
+    let analysis = HotRenderer::new(())
+        .analyze(Arc::from(xdv.finish()))
+        .unwrap();
+    let pages = analysis.pages();
+    assert_eq!(
+        pages.iter().map(|page| page.size_bp).collect::<Vec<_>>(),
+        [
+            [612., 792.],
+            [792., 612.],
+            [612., 792.],
+            [792., 612.],
+            [612., 792.]
+        ]
+    );
+
+    let upright = |x: f32, y: f32| (x, y);
+    let turns: [&dyn Fn(f32, f32) -> (f32, f32); 5] = [
+        &upright,
+        &|x, y| (792. - y, x),
+        &|x, y| (612. - x, 792. - y),
+        &|x, y| (y, 612. - x),
+        &upright,
+    ];
+    let rect = pages[0].links[0].rect;
+    let destination = &pages[0].destinations[0];
+    let DrawOperation::Rule {
+        transform: rule, ..
+    } = analysis.plans[0].operations[0]
+    else {
+        panic!("expected the rule first");
+    };
+    for ((page, plan), turn) in pages.iter().zip(&analysis.plans).zip(turns) {
+        let (x0, y0) = turn(rect.left, rect.top);
+        let (x1, y1) = turn(rect.right, rect.bottom);
+        assert_eq!(
+            page.links[0].rect,
+            RectBp {
+                left: x0.min(x1),
+                top: y0.min(y1),
+                right: x0.max(x1),
+                bottom: y0.max(y1),
+            }
+        );
+        assert_eq!(
+            (page.destinations[0].x_bp, page.destinations[0].y_bp),
+            turn(destination.x_bp, destination.y_bp)
+        );
+        let DrawOperation::Rule { transform, .. } = plan.operations[0] else {
+            panic!("expected the rule first");
+        };
+        let corner = rule.map_point((4., 8.));
+        let turned = turn(corner.0 as f32, corner.1 as f32);
+        assert_eq!(
+            transform.map_point((4., 8.)),
+            (turned.0.into(), turned.1.into())
+        );
+
+        let typeset = (16., 35.);
+        let display = turn(16., 35.);
+        let display = (display.0.into(), display.1.into());
+        assert_eq!(page.display_point(typeset), display);
+        assert_eq!(page.typeset_point(display), typeset);
+    }
 }
 
 fn special_xdv(specials: &[&str]) -> Arc<[u8]> {
@@ -1065,6 +1150,7 @@ fn each_face_of_a_font_collection_gets_its_own_handle() {
         plans: vec![Arc::new(PagePlan {
             width_bp: 100.0,
             height_bp: 100.0,
+            rotation: PageRotation::None,
             operations: vec![glyphs(0), glyphs(1), glyphs(0)],
             links: Vec::new(),
             destinations: Vec::new(),

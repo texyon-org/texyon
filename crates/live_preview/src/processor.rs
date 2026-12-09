@@ -448,13 +448,24 @@ where
         let Some(found) = self.pipeline.sync_index().highlight(path, line) else {
             return ForwardSearch::default();
         };
-        let payload = |rect: &SyncRect| SyncRectPayload {
-            page_index: rect.page_index,
-            h_bp: sp_to_bp(rect.h),
-            v_bp: sp_to_bp(rect.v),
-            width_bp: sp_to_bp(rect.width),
-            height_bp: sp_to_bp(rect.height),
-            depth_bp: sp_to_bp(rect.depth),
+        let pages = self.pipeline.publisher().belief().pages();
+        let payload = |rect: &SyncRect| {
+            let (h, v) = (sp_to_bp(rect.h), sp_to_bp(rect.v));
+            let corners = [
+                (h, v - sp_to_bp(rect.height)),
+                (h + sp_to_bp(rect.width), v + sp_to_bp(rect.depth)),
+            ];
+            let [(x0, y0), (x1, y1)] = pages.get(rect.page_index).map_or(corners, |page| {
+                corners.map(|corner| page.visual.display_point(corner))
+            });
+            SyncRectPayload {
+                page_index: rect.page_index,
+                h_bp: x0.min(x1),
+                v_bp: y0.max(y1),
+                width_bp: (x1 - x0).abs(),
+                height_bp: (y1 - y0).abs(),
+                depth_bp: 0.0,
+            }
         };
         ForwardSearch {
             result: Some(payload(&found.best)),
@@ -463,6 +474,13 @@ where
     }
 
     fn backward_search(&self, page_index: usize, h_bp: f64, v_bp: f64) -> Option<SourceLocation> {
+        let (h_bp, v_bp) = self
+            .pipeline
+            .publisher()
+            .belief()
+            .pages()
+            .get(page_index)
+            .map_or((h_bp, v_bp), |page| page.visual.typeset_point((h_bp, v_bp)));
         self.pipeline
             .sync_index()
             .backward(page_index, bp_to_sp(h_bp), bp_to_sp(v_bp))

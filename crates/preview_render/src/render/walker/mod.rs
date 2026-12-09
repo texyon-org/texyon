@@ -235,6 +235,7 @@ impl<'a, P: ResourceProvider> Walker<'a, P> {
                     },
                 );
             }
+            page.apply_rotation();
             self.pages.push(page);
             self.state.page_size.finish_page();
         }

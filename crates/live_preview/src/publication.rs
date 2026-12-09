@@ -333,7 +333,7 @@ fn index_rendered<E>(
 mod tests {
     use std::collections::BTreeMap;
 
-    use texyon_preview_render::PageFingerprint;
+    use texyon_preview_render::{PageFingerprint, PageRotation};
 
     use super::*;
 
@@ -360,6 +360,7 @@ mod tests {
         Arc::new(PageVisual {
             fingerprint: PageFingerprint([byte; 32]),
             size_bp: [612.0, 792.0],
+            rotation: PageRotation::None,
             links: Vec::new(),
             destinations: Vec::new(),
             unsupported: BTreeMap::new(),

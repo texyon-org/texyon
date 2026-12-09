@@ -105,6 +105,11 @@ impl Matrix {
             f: self.e * other.b + self.f * other.d + other.f,
         }
     }
+
+    pub(crate) fn map_point(self, (x, y): (f64, f64)) -> (f64, f64) {
+        let [a, b, c, d, e, f] = [self.a, self.b, self.c, self.d, self.e, self.f].map(f64::from);
+        (x * a + y * c + e, x * b + y * d + f)
+    }
 }
 
 /// Backend-owned font handle.
