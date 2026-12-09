@@ -7,6 +7,7 @@ use crate::links::{Destination, parse_destination_name};
 use crate::pdfcode::{Paint, device_color_operator};
 use crate::pdfsyntax::{Cursor, Object};
 use crate::resource::ResourceProvider;
+use crate::rotation::put_page_rotation;
 use crate::units::normalize_zero;
 
 use super::super::ImageKind;
@@ -152,6 +153,14 @@ impl<P: ResourceProvider> Walker<'_, P> {
         let keyword = &args[..args
             .find(|character: char| !character.is_ascii_alphabetic())
             .unwrap_or(args.len())];
+        if keyword == "put"
+            && let Some(rotation) = put_page_rotation(&args[keyword.len()..])
+            && let Some(page) = &mut self.page
+        {
+            page.rotation = rotation;
+            self.state.ledger.record_supported("page-rotation");
+            return true;
+        }
         if matches!(
             keyword,
             "out"

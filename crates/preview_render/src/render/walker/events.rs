@@ -10,6 +10,7 @@ use crate::color::Color;
 use crate::encoding::type1_builtin;
 use crate::pagesize::{DEFAULT_BP, is_page_size_special};
 use crate::resource::{ResourceKind, ResourceProvider, ResourceRequest};
+use crate::rotation::PageRotation;
 use crate::tfm::Tfm;
 
 use crate::backend::{PositionedChar, PositionedGlyph};
@@ -44,6 +45,7 @@ impl<P: ResourceProvider> XdvEvents for Walker<'_, P> {
         self.page = Some(PagePlan {
             width_bp: DEFAULT_BP[0],
             height_bp: DEFAULT_BP[1],
+            rotation: PageRotation::None,
             operations: Vec::new(),
             links: Vec::new(),
             destinations: Vec::new(),

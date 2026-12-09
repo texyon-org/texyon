@@ -17,6 +17,7 @@ mod pdfcode;
 mod pdfsyntax;
 mod render;
 mod resource;
+mod rotation;
 mod sfnt;
 #[cfg(test)]
 mod testxdv;
@@ -47,6 +48,7 @@ pub use render::{
     Analysis, CoverageLedger, HotRenderer, PageFingerprint, PageSvg, PageVisual, UnsupportedSummary,
 };
 pub use resource::{Resource, ResourceIdentity, ResourceKind, ResourceProvider, ResourceRequest};
+pub use rotation::PageRotation;
 
 #[cfg(all(
     feature = "backend-mupdf",
