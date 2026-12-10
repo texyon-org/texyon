@@ -64,6 +64,22 @@ Typesets the project. `files` maps each path to its complete current content,
 text or bytes, and a bare string stands for the primary alone. Send everything
 every time: unchanged files cost nothing.
 
+A text can also be a `LiveText`, for a document an editor changes in place.
+Report each change as it happens, and a compile reads only the part that
+changed instead of the whole text:
+
+```ts
+const main = new LiveText((from, to) => view.state.doc.sliceString(from, to));
+// in a CodeMirror update listener
+update.changes.iterChanges((fromA, toA, fromB, toB) => main.changed(fromB, fromB + toA - fromA, toB - fromB));
+
+await engine.compile({ "main.tex": main, "refs.bib": bib });
+```
+
+`changed(from, to, inserted)` says that `[from, to)` of the text just before
+the call became `inserted` UTF-16 code units. The engine falls back to reading
+the whole text when it has to, such as on the first compile.
+
 `viewport` is an inclusive zero-based page range that bounds the work, leaving
 the rest to `continueTail()`. `scale` is pixels per big point for a raster
 engine.

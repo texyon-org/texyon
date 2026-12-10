@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { applyEdit, spliceBetween } from "./splice.ts";
+import { applyEdit, changeBetween, spliceBetween } from "./splice.ts";
 
 test("a typed character is a zero-width insert", () => {
   assert.deepEqual(spliceBetween("abcdef", "abcXdef"), { from: 3, to: 3, insert: "X" });
@@ -58,4 +58,14 @@ test("applying the splice always reproduces the new text", () => {
       assert.ok(!/[\udc00-\udfff]/.test(before[at] ?? ""), `offset ${at} splits a pair`);
     }
   }
+});
+
+test("a text is sent whole to a reader holding none, as a splice against the revision it holds, and not when unchanged", () => {
+  assert.deepEqual(changeBetween(null, "abc"), { kind: "whole", text: "abc" });
+  assert.deepEqual(changeBetween({ text: "abc", revision: 4 }, "abc"), { kind: "same" });
+  assert.deepEqual(changeBetween({ text: "abc", revision: 4 }, "abXc"), {
+    kind: "edit",
+    edit: { from: 2, to: 2, insert: "X" },
+    base: 4,
+  });
 });

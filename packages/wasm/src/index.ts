@@ -1,3 +1,4 @@
+export { LiveText } from "./live.js";
 export type {
   CompileResult,
   CompileStats,
@@ -38,15 +39,23 @@ import type {
   SourceSplice,
   SourceSpot,
   SourceUpsert,
+  TextChange,
   WorkerResponse,
 } from "./protocol.js";
 import { HeldPreview } from "./preview.js";
-import { spliceBetween } from "./splice.js";
+import { changeSince, LiveText } from "./live.js";
+import { changeBetween } from "./splice.js";
 
 /** LaTeX rarely needs more than three passes, and some documents never settle. */
 const MAX_PASSES = 5;
 
 type ReplyOf<K extends Reply["kind"]> = Extract<Reply, { kind: K }>;
+
+/** A source as the Worker was last sent it. */
+interface SentSource {
+  revision: number;
+  held: { kind: "text"; text: string } | { kind: "live"; live: LiveText; version: number };
+}
 
 /** Thrown when the engine could not do what was asked. */
 export class TexyonError extends Error {
@@ -75,7 +84,7 @@ export class TexyonEngine {
   /** Binaries as last sent, compared by identity. */
   #sentResources = new Map<string, Uint8Array>();
   /** Sources as last sent, compared by identity. */
-  #sentSources = new Map<string, SourceUpsert>();
+  #sentSources = new Map<string, SentSource>();
   #nextSourceRevision = 1;
   #preview = new HeldPreview();
 
@@ -163,11 +172,11 @@ export class TexyonEngine {
   ): Promise<CompileResult> {
     const project = typeof files === "string" ? { [this.#primary]: files } : files;
 
-    const sources = new Map<string, string>();
+    const sources = new Map<string, string | LiveText>();
     const binaries = new Map<string, Uint8Array>();
     for (const [path, content] of Object.entries(project)) {
-      if (typeof content === "string") sources.set(path, content);
-      else binaries.set(path, content);
+      if (content instanceof Uint8Array) binaries.set(path, content);
+      else sources.set(path, content);
     }
 
     const upserts: Record<string, Uint8Array> = {};
@@ -179,13 +188,13 @@ export class TexyonEngine {
     // Recorded before sending, so a compile queued behind this one diffs against it.
     const sourceUpserts: Record<string, SourceUpsert> = {};
     const sourceEdits: Record<string, SourceSplice> = {};
-    for (const [path, text] of sources) {
-      const sent = this.#sentSources.get(path);
-      if (sent?.text === text) continue;
+    for (const [path, source] of sources) {
+      const { change, held } = changeOf(this.#sentSources.get(path), source);
+      if (change.kind === "same") continue;
       const revision = this.#nextSourceRevision++;
-      if (sent === undefined) sourceUpserts[path] = { text, revision };
-      else sourceEdits[path] = { ...spliceBetween(sent.text, text), base: sent.revision, revision };
-      this.#sentSources.set(path, { text, revision });
+      if (change.kind === "whole") sourceUpserts[path] = { text: change.text, revision };
+      else sourceEdits[path] = { ...change.edit, base: change.base, revision };
+      this.#sentSources.set(path, { revision, held });
     }
     const sourceRemoved = [...this.#sentSources.keys()].filter((path) => !sources.has(path));
     for (const path of sourceRemoved) this.#sentSources.delete(path);
@@ -328,6 +337,17 @@ export class TexyonEngine {
     }
     return reply;
   }
+}
+
+/** How `source` differs from what the Worker holds, and what it will hold once sent. */
+function changeOf(sent: SentSource | undefined, source: string | LiveText): { change: TextChange; held: SentSource["held"] } {
+  if (typeof source === "string") {
+    const before = sent?.held.kind === "text" ? { text: sent.held.text, revision: sent.revision } : null;
+    return { change: changeBetween(before, source), held: { kind: "text", text: source } };
+  }
+  const since = sent?.held.kind === "live" && sent.held.live === source ? { version: sent.held.version, revision: sent.revision } : null;
+  const { change, version } = changeSince(source, since);
+  return { change, held: { kind: "live", live: source, version } };
 }
 
 function isOneOf<K extends Reply["kind"]>(reply: Reply, kinds: K[]): reply is ReplyOf<K> {
