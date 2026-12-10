@@ -1,3 +1,4 @@
+import type { LiveText } from "./live.js";
 import type { SourceEdit } from "./splice.js";
 
 /** How TeX graded a run. */
@@ -175,8 +176,8 @@ export interface CompileStats {
   supportBytes: number;
 }
 
-/** A project's files by path relative to its root. A changed binary restarts the session. */
-export type ProjectFiles = Record<string, string | Uint8Array>;
+/** A project's files by path relative to its root, text whole or live. A changed binary restarts the session. */
+export type ProjectFiles = Record<string, string | LiveText | Uint8Array>;
 
 /** A box a source line produced, in big points. */
 export interface SyncRect {
@@ -258,6 +259,12 @@ export interface ExportResult {
   /** Time in xdvipdfmx. */
   elapsedMs: number;
 }
+
+/** How a text differs from what the Worker holds, an edit naming the revision it applies to. */
+export type TextChange =
+  | { kind: "same" }
+  | { kind: "edit"; edit: SourceEdit; base: number }
+  | { kind: "whole"; text: string };
 
 /** A source's text at a revision. */
 export interface SourceUpsert {

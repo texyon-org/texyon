@@ -1,3 +1,5 @@
+import type { TextChange } from "./protocol.js";
+
 /** Replace `before[from, to)` with `insert`, in UTF-16 code units. */
 export interface SourceEdit {
   from: number;
@@ -45,6 +47,13 @@ export function spliceBetween(before: string, after: string): SourceEdit {
     to: before.length - suffix,
     insert: after.slice(prefix, after.length - suffix),
   };
+}
+
+/** How `after` differs from the text a reader holds at a revision, or from nothing. */
+export function changeBetween(before: { text: string; revision: number } | null, after: string): TextChange {
+  if (before === null) return { kind: "whole", text: after };
+  if (before.text === after) return { kind: "same" };
+  return { kind: "edit", edit: spliceBetween(before.text, after), base: before.revision };
 }
 
 /** Apply `edit` to `text`. */
