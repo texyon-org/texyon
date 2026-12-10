@@ -5,7 +5,7 @@ use std::alloc::Layout;
 use std::mem::size_of;
 
 use crate::base::mode::Mode;
-use crate::base::units::{MemAddr, MemIdx, MemPtr, Scaled};
+use crate::base::units::{MemAddr, MemIdx, MemPtr, Scaled, StrNumber};
 use crate::memory::mem::{CONTRIB_HEAD, MemState};
 use crate::memory::node::{FractionNoad, NodePtr};
 use crate::print::errors::Abort;
@@ -17,6 +17,8 @@ use crate::print::errors::Abort;
 pub(crate) unsafe trait ZeroWord: Copy {}
 // SAFETY: every bit pattern is a valid u32.
 unsafe impl ZeroWord for u32 {}
+// SAFETY: a `StrNumber` is an `i32`, valid at every bit pattern.
+unsafe impl ZeroWord for StrNumber {}
 
 /// A `Vec` of `len` zeroed words that leaves untouched pages unmapped.
 ///

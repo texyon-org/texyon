@@ -56,9 +56,9 @@ use crate::shipout::initialize_shipout_variables;
 use crate::shipout::pic::forget_probed_pdfs;
 use crate::shipout::synctex::synctex_init_command;
 use crate::state::{ConfigState, EngineState};
-use crate::tables::cs::{CsId, Frozen, NameSlot};
+use crate::tables::cs::{CsId, Frozen};
 use crate::tables::eqtb::{CatLoc, DelLoc, GlueLoc, LcLoc, MathLoc, SfCode, SfLoc, UcLoc};
-use crate::tables::hash::{HASH_PRIME, HASH_SIZE};
+use crate::tables::hash::HASH_SIZE;
 use crate::tables::primitives::{PRIMITIVES, PrimInit};
 use crate::tables::save::GroupCode;
 
@@ -72,10 +72,7 @@ const NEST_SIZE: usize = 500;
 const PARAM_SIZE: usize = 10_000;
 
 const _: () = assert!(
-    HASH_PRIME <= HASH_SIZE
-        && TEX_NULL <= 0
-        && MAX_FONT_MAX >= TEX_NULL
-        && MAX_FONT_MAX <= MAX_HALFWORD
+    HASH_SIZE > 0 && TEX_NULL <= 0 && MAX_FONT_MAX >= TEX_NULL && MAX_FONT_MAX <= MAX_HALFWORD
 );
 
 // These touch only process-global C state and take no pointers.
@@ -413,9 +410,8 @@ fn initialize_more_initex_variables(st: &mut EngineState, format_ident: StrNumbe
     eqtb.set_int_par(IntPar::ShowStream, -1);
 
     eqtb.prim_used = PrimNum::LAST;
-    eqtb.hash_used = NameSlot::BUCKETS_END;
-    eqtb.hash_high = 0;
-    eqtb.cs_count = 0;
+    eqtb.names_used = 0;
+    eqtb.names.clear();
 
     let hyph = &mut st.hyph;
     hyph.trie_op_hash_array[..=(2 * TRIE_OP_SIZE) as usize].fill(0);
@@ -908,7 +904,8 @@ pub(crate) fn cleanup(st: &mut EngineState) {
     st.native_buffers = NativeBuffers::default();
 
     st.eqtb.release_tables();
-    st.eqtb.hash = JournaledVec::default();
+    st.eqtb.cs_text = JournaledVec::default();
+    st.eqtb.names.clear();
     st.mem.data = JournaledVec::default();
     st.mem.glyph_blobs.clear();
 

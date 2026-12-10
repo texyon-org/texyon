@@ -37,7 +37,7 @@ pub struct DefinedCommand {
 /// companion names folded into their public command (see [`resolve_wrappers`]).
 pub(crate) fn defined_commands(st: &EngineState) -> Vec<DefinedCommand> {
     let mut found = Vec::new();
-    for slot in NameSlot::all(st.eqtb.hash_high) {
+    for slot in NameSlot::used(st.eqtb.names_used) {
         collect(st, slot.cs(), &mut found);
     }
     resolve_wrappers(found)

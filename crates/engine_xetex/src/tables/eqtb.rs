@@ -9,6 +9,7 @@ use crate::base::command::Command;
 use crate::base::consts::{LEVEL_ONE, LEVEL_ZERO, NULL_FONT, NUMBER_USVS};
 use crate::base::params::{DimenPar, GluePar, IntPar, TokPar};
 use crate::base::token::TokenList;
+use crate::base::units::StrNumber;
 use crate::base::units::{FontId, PrimNum, Scaled};
 use crate::memory::glue_store::GlueSpecId;
 use crate::memory::mem::{MemState, ZERO_GLUE};
@@ -18,8 +19,8 @@ use crate::preview::journal::{JournaledVec, WordDelta, journaled_fields};
 use crate::print::errors::Abort;
 use crate::scanning::pgfmath::KnownCs;
 use crate::state::EngineState;
-use crate::tables::cs::{CsId, NameSlot};
-use crate::tables::hash::{HashEntry, PrimEntry};
+use crate::tables::cs::CsId;
+use crate::tables::hash::{NameIndex, PrimEntry};
 use crate::tables::save::{Restore, SaveEntry, SaveStackState};
 
 pub(crate) use char_codes::*;
@@ -29,10 +30,10 @@ pub(crate) use table::*;
 macro_rules! tables {
     ($($name:ident: $t:ty),* $(,)?) => {
         journaled_fields! {
-            /// Undoes one epoch of `eqtb` and the hash.
+            /// Undoes one epoch of `eqtb` and the names.
             pub(crate) struct EqtbDelta for EqtbState {
                 $($name: TableDelta<$t>,)*
-                hash: WordDelta<HashEntry>,
+                cs_text: WordDelta<StrNumber>,
                 prim: WordDelta<PrimEntry>,
             }
         }
@@ -140,12 +141,10 @@ impl SaveStackState {
 }
 
 pub(crate) struct EqtbState {
-    /// The lowest bucket handed out to a colliding name so far.
-    pub hash_used: NameSlot,
-    pub hash_high: u32,
+    /// Named slots handed out so far, in order.
+    pub names_used: u32,
     pub no_new_control_sequence: bool,
     pub prim_used: PrimNum,
-    pub cs_count: i32,
     pub meanings: Table<CsId, Command>,
     pub ints: Table<IntLoc, i32>,
     pub dimens: Table<DimenLoc, Scaled>,
@@ -162,8 +161,10 @@ pub(crate) struct EqtbState {
     pub inter_char: SparseTable<InterCharPair, TokenList>,
     pub boxes: Table<BoxLoc, Option<NodePtr<BoxNode>>>,
     pub prim: JournaledVec<PrimEntry>,
-    /// The `next` and `text` of each control sequence from the first hash bucket on.
-    pub hash: JournaledVec<HashEntry>,
+    /// The name of each control sequence from the first named slot on.
+    pub cs_text: JournaledVec<StrNumber>,
+    /// The named slots by name, rebuilt from `cs_text` rather than journaled.
+    pub names: NameIndex,
     pub hash_extra: u32,
     pub cs_top: CsId,
     pub pgfmath: KnownCs,
@@ -172,11 +173,9 @@ pub(crate) struct EqtbState {
 impl Default for EqtbState {
     fn default() -> Self {
         EqtbState {
-            hash_used: NameSlot::BUCKETS_END,
-            hash_high: 0,
+            names_used: 0,
             no_new_control_sequence: false,
             prim_used: PrimNum::LAST,
-            cs_count: 0,
             meanings: Default::default(),
             inter_char: Default::default(),
             ints: Default::default(),
@@ -193,7 +192,8 @@ impl Default for EqtbState {
             math_codes: Default::default(),
             del_codes: Default::default(),
             prim: vec![PrimEntry::default(); 2101].into(),
-            hash: JournaledVec::default(),
+            cs_text: JournaledVec::default(),
+            names: NameIndex::default(),
             hash_extra: 0,
             cs_top: CsId::UNDEFINED,
             pgfmath: KnownCs::default(),
@@ -206,7 +206,8 @@ impl EqtbState {
         self.cs_top = CsId::top(self.hash_extra);
         let cs = self.cs_top.index() + 1;
         self.meanings = Table::at_level(cs, Command::UndefinedCs, LEVEL_ZERO);
-        self.hash = zeroed_vec(self.cs_top.hash_index().map_or(0, |i| i + 1)).into();
+        self.cs_text = zeroed_vec(self.cs_top.text_index().map_or(0, |i| i + 1)).into();
+        self.names.clear();
         self.ints = Table::new(IntLoc::LEN, 0);
         self.inter_char.clear();
         self.dimens = Table::new(DimenLoc::LEN, Scaled::ZERO);

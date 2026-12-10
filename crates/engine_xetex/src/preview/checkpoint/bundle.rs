@@ -29,7 +29,7 @@ use crate::shipout::ShipoutState;
 use crate::shipout::dvi::DviWriter;
 use crate::shipout::synctex::SynctexCtxt;
 use crate::state::{ConfigState, EngineState};
-use crate::tables::cs::{CsId, NameSlot};
+use crate::tables::cs::CsId;
 use crate::tables::eqtb::{EqtbState, InterCharPair, SparseTable};
 use crate::tables::save::{GroupCode, SaveEntry, SaveStackState};
 use crate::tables::string_pool::StringsState;
@@ -203,11 +203,9 @@ impl MemBundle {
 }
 
 struct EqtbBundle {
-    hash_used: NameSlot,
-    hash_high: u32,
+    names_used: u32,
     no_new_control_sequence: bool,
     prim_used: PrimNum,
-    cs_count: i32,
     hash_extra: u32,
     cs_top: CsId,
     pgfmath: KnownCs,
@@ -217,11 +215,9 @@ struct EqtbBundle {
 impl EqtbBundle {
     fn capture(src: &EqtbState) -> Self {
         let EqtbState {
-            hash_used,
-            hash_high,
+            names_used,
             no_new_control_sequence,
             prim_used,
-            cs_count,
             meanings: _,
             ints: _,
             dimens: _,
@@ -238,17 +234,16 @@ impl EqtbBundle {
             del_codes: _,
             inter_char,
             prim: _,
-            hash: _,
+            cs_text: _,
+            names: _,
             hash_extra,
             cs_top,
             pgfmath,
         } = src;
         Self {
-            hash_used: *hash_used,
-            hash_high: *hash_high,
+            names_used: *names_used,
             no_new_control_sequence: *no_new_control_sequence,
             prim_used: *prim_used,
-            cs_count: *cs_count,
             hash_extra: *hash_extra,
             cs_top: *cs_top,
             pgfmath: *pgfmath,
@@ -257,11 +252,10 @@ impl EqtbBundle {
     }
 
     fn restore(&self, dst: &mut EqtbState) {
-        dst.hash_used = self.hash_used;
-        dst.hash_high = self.hash_high;
+        dst.names.forget_from(self.names_used);
+        dst.names_used = self.names_used;
         dst.no_new_control_sequence = self.no_new_control_sequence;
         dst.prim_used = self.prim_used;
-        dst.cs_count = self.cs_count;
         dst.hash_extra = self.hash_extra;
         dst.cs_top = self.cs_top;
         dst.pgfmath = self.pgfmath;

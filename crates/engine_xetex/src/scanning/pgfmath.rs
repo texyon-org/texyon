@@ -261,7 +261,7 @@ fn lookup(st: &mut EngineState, name: &str) -> Option<CsId> {
     let found = st.eqtb.id_lookup(&mut st.strings, &buffer);
     st.eqtb.no_new_control_sequence = saved;
     match found {
-        Ok(p) if p.has_hash_text() && st.eqtb.text(p).raw() > 0 => Some(p),
+        Ok(p) if p.has_text() && st.eqtb.text(p).raw() > 0 => Some(p),
         _ => None,
     }
 }
@@ -419,7 +419,7 @@ fn expression_items(st: &EngineState, tokens: &[Token]) -> Result<Vec<(Item, boo
 }
 
 fn register_item(st: &EngineState, cs: CsId) -> Result<Item, &'static str> {
-    if !cs.has_hash_text() {
+    if !cs.has_text() {
         return Err("active or single-character control sequence");
     }
     match st.eqtb.meaning(cs) {
@@ -684,7 +684,7 @@ fn run_native(
             let text = expand_once(st, a)?;
             let (flags, _, _) = split_float(&text)?;
             match target.as_slice() {
-                [t] if t.cs().is_some_and(CsId::has_hash_text) => vec![Effect::Define {
+                [t] if t.cs().is_some_and(CsId::has_text) => vec![Effect::Define {
                     cs: t.cs()?,
                     text: vec![flags],
                 }],

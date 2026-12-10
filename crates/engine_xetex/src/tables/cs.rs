@@ -72,25 +72,15 @@ impl Frozen {
     }
 }
 
-/// A slot of the name hash: the hash buckets, then the extra names past them.
+/// A slot for a multiletter name, handed out in order: the `HASH_SIZE` slots
+/// before the frozen control sequences, then the extra ones past `UNDEFINED`.
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
 pub struct NameSlot(u32);
 
 impl NameSlot {
-    pub const BUCKETS_END: NameSlot = NameSlot(HASH_SIZE.cast_unsigned());
-
-    #[inline]
-    pub const fn bucket(h: u32) -> NameSlot {
-        NameSlot(h)
-    }
-
-    #[inline]
-    pub const fn extra(n: u32) -> NameSlot {
-        NameSlot(HASH_SIZE.cast_unsigned() + n - 1)
-    }
-
-    pub fn all(extras: u32) -> impl Iterator<Item = NameSlot> {
-        (0..HASH_SIZE.cast_unsigned() + extras).map(NameSlot)
+    /// The first `n` slots, the ones in use once `n` names are made.
+    pub fn used(n: u32) -> impl Iterator<Item = NameSlot> {
+        (0..n).map(NameSlot)
     }
 
     pub const fn raw(self) -> u32 {
@@ -99,11 +89,6 @@ impl NameSlot {
 
     pub const fn from_raw(raw: u32) -> NameSlot {
         NameSlot(raw)
-    }
-
-    #[inline]
-    pub fn prev_bucket(self) -> Option<NameSlot> {
-        self.0.checked_sub(1).map(NameSlot)
     }
 
     #[inline]
@@ -227,17 +212,17 @@ impl CsId {
         )
     }
 
-    /// Whether the control sequence has a name in the hash, as everything from
-    /// the first bucket on does.
+    /// Whether the control sequence has a name of its own, as everything from
+    /// the first named slot on does.
     #[inline]
-    pub fn has_hash_text(self) -> bool {
-        self.hash_index().is_some()
+    pub fn has_text(self) -> bool {
+        self.text_index().is_some()
     }
 
-    /// The control sequence's slot in the `hash` table, which holds the text of
-    /// every one from the first bucket on.
+    /// The control sequence's index in `cs_text`, which holds the name of every
+    /// one from the first named slot on.
     #[inline]
-    pub fn hash_index(self) -> Option<usize> {
+    pub fn text_index(self) -> Option<usize> {
         (self.0.get() - 1)
             .checked_sub(HASH_BASE)
             .map(|i| i as usize)
@@ -280,11 +265,14 @@ mod tests {
         assert_eq!(CsId::active(Usv::nth(0)).raw(), 1);
         assert_eq!(CsId::single(0).raw(), 1_114_113);
         assert_eq!(CsId::NULL.raw(), 1_179_649);
-        assert_eq!(NameSlot::bucket(0).cs().raw(), 1_179_650);
+        assert_eq!(NameSlot::from_raw(0).cs().raw(), 1_179_650);
         assert_eq!(Frozen::Protection.cs().raw(), 1_194_650);
         assert_eq!(CsId::font_id(FontId::new(0)).raw(), 1_196_762);
         assert_eq!(CsId::UNDEFINED.raw(), 1_205_763);
-        assert_eq!(NameSlot::extra(1).cs().raw(), 1_205_764);
+        assert_eq!(
+            NameSlot::from_raw(HASH_SIZE.cast_unsigned()).cs().raw(),
+            1_205_764
+        );
     }
 
     #[test]
@@ -295,15 +283,15 @@ mod tests {
             CsKind::Single(0),
             CsKind::Single(0xFFFF),
             CsKind::Null,
-            CsKind::Named(NameSlot::bucket(0)),
-            CsKind::Named(NameSlot::bucket(HASH_SIZE.cast_unsigned() - 1)),
+            CsKind::Named(NameSlot::from_raw(0)),
+            CsKind::Named(NameSlot::from_raw(HASH_SIZE.cast_unsigned() - 1)),
             CsKind::Primitive(PrimNum::FIRST),
             CsKind::Primitive(PrimNum::LAST),
             CsKind::FontId(FontId::new(0)),
             CsKind::FontId(FontId::new(9000)),
             CsKind::Undefined,
-            CsKind::Named(NameSlot::extra(1)),
-            CsKind::Named(NameSlot::extra(600_000)),
+            CsKind::Named(NameSlot::from_raw(HASH_SIZE.cast_unsigned())),
+            CsKind::Named(NameSlot::from_raw(HASH_SIZE.cast_unsigned() + 599_999)),
         ];
         for kind in kinds.into_iter().chain(Frozen::ALL.map(CsKind::Frozen)) {
             assert_eq!(CsId::from(kind).kind(), kind);

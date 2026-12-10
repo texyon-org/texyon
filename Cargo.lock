@@ -2260,6 +2260,7 @@ version = "0.0.0-dev.0"
 dependencies = [
  "bytemuck",
  "cc",
+ "hashbrown 0.15.4",
  "libc",
  "texyon_bridge_core",
  "texyon_bridge_flate",

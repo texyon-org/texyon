@@ -14,7 +14,7 @@ use crate::base::command::Command;
 use crate::memory::mem::MemDelta;
 use crate::state::EngineState;
 use crate::tables::eqtb::EqtbDelta;
-use crate::tables::hash::{HashEntry, PrimEntry};
+use crate::tables::hash::PrimEntry;
 
 /// State the checkpoint ladder rewinds by undoing recorded changes.
 /// Lengths are not part of it: checkpoint marks restore them.
@@ -306,13 +306,6 @@ impl<T: Copy> Delta for WordDelta<T> {
     }
 }
 
-impl JournalWord for HashEntry {
-    #[inline]
-    fn same(&self, other: &Self) -> bool {
-        self == other
-    }
-}
-
 impl JournalWord for PrimEntry {
     #[inline]
     fn same(&self, other: &Self) -> bool {
@@ -600,9 +593,9 @@ mod tests {
 
     #[test]
     fn eqtb_setters_capture_preimages() {
-        let cs = NameSlot::bucket(0).cs();
+        let cs = NameSlot::from_raw(0).cs();
         let mut eqtb = EqtbState {
-            hash: vec![HashEntry::default(); 1].into(),
+            cs_text: vec![StrNumber::NONE; 1].into(),
             meanings: Table::at_level(cs.index() + 1, Command::UndefinedCs, 0),
             ..Default::default()
         };
@@ -611,7 +604,7 @@ mod tests {
         eqtb.set_meaning(cs, Command::Halign, 3);
         let delta = eqtb.seal();
         eqtb.apply(&delta);
-        assert_eq!(eqtb.hash[0].text, StrNumber::NONE);
+        assert_eq!(eqtb.cs_text[0], StrNumber::NONE);
         assert_eq!(
             (eqtb.meaning(cs), eqtb.cs_level(cs)),
             (Command::UndefinedCs, 0)
@@ -619,10 +612,10 @@ mod tests {
     }
 
     #[test]
-    fn composed_deltas_rewind_the_hash_to_its_oldest_preimage() {
-        let cs = NameSlot::bucket(0).cs();
+    fn composed_deltas_rewind_names_to_its_oldest_preimage() {
+        let cs = NameSlot::from_raw(0).cs();
         let mut eqtb = EqtbState {
-            hash: vec![HashEntry::default(); 1].into(),
+            cs_text: vec![StrNumber::NONE; 1].into(),
             ..Default::default()
         };
         eqtb.arm();
@@ -633,6 +626,6 @@ mod tests {
         let mut newer = eqtb.seal();
         newer.compose_with_older(older);
         eqtb.apply(&newer);
-        assert_eq!(eqtb.hash[0].text, StrNumber::NONE);
+        assert_eq!(eqtb.cs_text[0], StrNumber::NONE);
     }
 }

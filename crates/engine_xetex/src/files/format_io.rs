@@ -45,7 +45,7 @@ use crate::print::{
 use crate::state::EngineState;
 use crate::tables::cs::{CsId, NameSlot};
 use crate::tables::eqtb::{CharClass, EqStore, EqtbState, InterCharPair, SfCode, ShapeRef};
-use crate::tables::hash::{HASH_PRIME, HashEntry, PrimEntry};
+use crate::tables::hash::{HASH_SIZE, PrimEntry};
 
 const FORMAT_HEADER_MAGIC: i32 = 0x5454_4E43;
 const FORMAT_FOOTER_MAGIC: i32 = 0x0000_029A;
@@ -226,24 +226,6 @@ impl FmtItem for Option<CsId> {
     fn get(bytes: &[u8]) -> Option<Self> {
         let raw = i32::get(bytes)?;
         (raw >= 0).then(|| CsId::from_raw(raw))
-    }
-}
-
-/// A hash slot: its name, then the next slot in its chain (0 for none).
-impl FmtItem for HashEntry {
-    const SIZE: usize = 8;
-    #[inline]
-    fn put(self, out: &mut Vec<u8>) {
-        self.text.put(out);
-        self.next.put(out);
-    }
-    #[inline]
-    fn get(bytes: &[u8]) -> Option<Self> {
-        let (text, next) = bytes.split_at_checked(4)?;
-        Some(HashEntry {
-            text: StrNumber::get(text)?,
-            next: Option::<CsId>::get(next)?,
-        })
     }
 }
 
@@ -684,7 +666,8 @@ pub fn load_fmt_file(st: &mut EngineState, dump_name: &str) -> Result<(), Abort>
         st.strings.str_pool = Vec::new();
         st.strings.str_start = Vec::new();
         st.eqtb.release_tables();
-        st.eqtb.hash = JournaledVec::default();
+        st.eqtb.cs_text = JournaledVec::default();
+        st.eqtb.names.clear();
         st.mem.data = JournaledVec::default();
     }
 
@@ -720,12 +703,12 @@ fn header<S: FmtStream>(s: &mut S, st: &mut EngineState) -> Result<(), Abort> {
 
     let eqtb = &mut st.eqtb;
     s.items_in(
-        slice::from_mut(&mut eqtb.hash_high),
+        slice::from_mut(&mut eqtb.names_used),
         0,
-        SUP_HASH_EXTRA.cast_unsigned(),
+        HASH_SIZE.cast_unsigned() + SUP_HASH_EXTRA.cast_unsigned(),
     )?;
     if S::LOADING {
-        eqtb.hash_extra = eqtb.hash_extra.max(eqtb.hash_high);
+        eqtb.hash_extra = eqtb.hash_extra.max(eqtb.extras_used());
         eqtb.alloc_tables();
 
         st.scanner.max_reg_num = 32_767;
@@ -738,7 +721,7 @@ fn header<S: FmtStream>(s: &mut S, st: &mut EngineState) -> Result<(), Abort> {
     }
 
     s.constant(CsId::UNDEFINED.raw())?;
-    s.constant(HASH_PRIME)?;
+    s.constant(HASH_SIZE)?;
     s.constant(HYPH_PRIME)
 }
 
@@ -942,7 +925,7 @@ fn inter_char_toks<S: FmtStream>(s: &mut S, eqtb: &mut EqtbState) -> Result<(), 
 
 fn table_of_equivalents<S: FmtStream>(s: &mut S, st: &mut EngineState) -> Result<(), Abort> {
     let eqtb = &mut st.eqtb;
-    let named = CsId::FIRST.index()..=CsId::top(eqtb.hash_high).index();
+    let named = CsId::FIRST.index()..=CsId::top(eqtb.extras_used()).index();
     runs(
         s,
         &mut eqtb.meanings.values_unjournaled_mut()[named.clone()],
@@ -967,61 +950,30 @@ fn table_of_equivalents<S: FmtStream>(s: &mut S, st: &mut EngineState) -> Result
     s.items_in(
         slice::from_mut(&mut st.input.par_loc),
         Some(CsId::FIRST),
-        Some(CsId::top(eqtb.hash_high)),
+        Some(CsId::top(eqtb.extras_used())),
     )?;
     if S::LOADING {
         st.input.par_token = Token::from_cs(st.input.par_loc.ok_or_else(bad_fmt)?);
     }
     s.items_in(
         slice::from_mut(&mut st.shipout.write_loc),
-        Some(NameSlot::bucket(0).cs()),
+        Some(NameSlot::from_raw(0).cs()),
         Some(eqtb.cs_top),
     )?;
 
     s.items(&mut eqtb.prim.unjournaled_mut()[..=PRIM_SIZE as usize])?;
 
-    // The buckets from 0 through `hash_used` go entry by entry, as WEB dumps
-    // them. A bucket's slot number is its index in `hash`, and one past the last
-    // bucket is the first frozen control sequence, which WEB's loop includes.
-    let mut used = eqtb.hash_used.raw();
-    s.items_in(slice::from_mut(&mut used), 0, NameSlot::BUCKETS_END.raw())?;
-    eqtb.hash_used = NameSlot::from_raw(used);
-    let used = used as usize;
+    // The names of every slot up to the last extra one in use, frozen and font ids included.
+    let undefined = CsId::UNDEFINED.text_index().ok_or_else(bad_fmt)?;
+    let extras = eqtb.extras_used() as usize;
+    s.items(&mut eqtb.cs_text.unjournaled_mut()[..=undefined + extras])?;
     if S::LOADING {
-        let mut lowest = 0;
-        loop {
-            let mut p: u32 = lowest;
-            s.items_in(slice::from_mut(&mut p), lowest, used as u32)?;
-            s.items(slice::from_mut(
-                &mut eqtb.hash.unjournaled_mut()[p as usize],
-            ))?;
-            if p as usize == used {
-                break;
-            }
-            lowest = p + 1;
-        }
-    } else {
-        eqtb.cs_count = NameSlot::BUCKETS_END.raw().cast_signed() - (used as i32) - 1
-            + eqtb.hash_high.cast_signed();
-        for p in 0..=used {
-            let entry = &mut eqtb.hash.unjournaled_mut()[p];
-            if entry.text != StrNumber::NONE {
-                s.items(slice::from_mut(&mut (p as u32)))?;
-                s.items(slice::from_mut(entry))?;
-                eqtb.cs_count += 1;
-            }
-        }
+        eqtb.index_names(&st.strings);
     }
-
-    let undefined = CsId::UNDEFINED.hash_index().ok_or_else(bad_fmt)?;
-    s.items(&mut eqtb.hash.unjournaled_mut()[used + 1..undefined])?;
-    let extras = eqtb.hash_high as usize;
-    s.items(&mut eqtb.hash.unjournaled_mut()[undefined + 1..=undefined + extras])?;
-    s.int(&mut eqtb.cs_count)?;
 
     if !S::LOADING {
         print_ln(st);
-        print_int(st, st.eqtb.cs_count);
+        print_int(st, st.eqtb.names_used.cast_signed());
         print(st, " multiletter control sequences");
     }
     Ok(())
