@@ -5,13 +5,15 @@ import { gunzipSync } from "fflate";
 import { AssetCache } from "./cache.js";
 import { type Buffer, Engine } from "./engine.js";
 import type {
-  CompileResult,
+  CompilePatch,
   Diagnostic,
+  DrawnPage,
   EngineCommand,
+  ListPatch,
   LogLevel,
   LogLine,
+  Outcome,
   PageOverlay,
-  PageRaster,
   Reply,
   SourceSpot,
   SyncRect,
@@ -29,16 +31,22 @@ interface RawRaster extends Buffer {
   index: number;
 }
 
+/** One page's size and overlay, sent when the page changed. */
+interface PageInfo {
+  index: number;
+  size: [number, number];
+  overlay: PageOverlay;
+}
+
 interface RawCompileReport {
   published: boolean;
   pages: (Buffer & { index: number })[];
   rasters: RawRaster[];
   changed: number[];
-  removed: number[];
   pageInfo: PageInfo[];
   pageCount: number;
   log: ListPatch<string>;
-  outcome: CompileResult["outcome"];
+  outcome: Outcome;
   aborted?: string;
   tailPending: boolean;
   messages: string[];
@@ -218,55 +226,12 @@ function wallClock(): number {
   return Math.floor(now.getTime() / 1000) - now.getTimezoneOffset() * 60;
 }
 
-/** A list as the session last sent it, cut after `keep` items with `append` following. */
-interface ListPatch<T> {
-  keep: number;
-  append: T[];
-}
-
-/** One page's size and overlay, sent when either changed. */
-interface PageInfo {
-  index: number;
-  size: [number, number];
-  overlay: PageOverlay;
-}
-
-/** What the session has sent so far, with each report's patches applied. */
-interface Sent {
-  pageSizes: [number, number][];
-  pageOverlays: PageOverlay[];
-  logLines: string[];
-  diagnostics: Diagnostic[];
-}
-
-const nothingSent = (): Sent => ({ pageSizes: [], pageOverlays: [], logLines: [], diagnostics: [] });
-let sent = nothingSent();
-
-function patched<T>(list: T[], patch: ListPatch<T>): T[] {
-  if (patch.keep > list.length) throw new Error(`a patch keeps ${patch.keep} of ${list.length} items`);
-  return list.slice(0, patch.keep).concat(patch.append);
-}
-
-function absorb(report: RawCompileReport): void {
-  sent.logLines = patched(sent.logLines, report.log);
-  sent.diagnostics = patched(sent.diagnostics, report.diagnostics);
-  // An unpublished report's page fields mean "keep what you have".
-  if (!report.published) return;
-  sent.pageSizes.length = Math.min(sent.pageSizes.length, report.pageCount);
-  sent.pageOverlays.length = Math.min(sent.pageOverlays.length, report.pageCount);
-  for (const { index, size, overlay } of report.pageInfo) {
-    sent.pageSizes[index] = size;
-    sent.pageOverlays[index] = overlay;
-  }
-}
-
 function openSession(): void {
   const { primary, raster } = options!;
   const opened = call({ op: "open", format, primary, raster, buildDate: wallClock() });
   if (opened.status === "error") throw new Error(opened.message);
   restartPending = false;
   compiledSinceOpen = false;
-  sent = nothingSent();
 }
 
 async function init(opts: WorkerOptions): Promise<void> {
@@ -354,7 +319,7 @@ async function loadPack(url: string): Promise<string> {
   return manifest.format;
 }
 
-async function takeRasters(raw: RawRaster[], scale: number): Promise<PageRaster[]> {
+async function takeRasters(raw: RawRaster[], scale: number): Promise<DrawnPage[]> {
   const { exports } = wasm();
   // createImageBitmap copies the ImageData synchronously, so each page is freed at once.
   const pending = raw.map(({ index, ptr, len }) => {
@@ -369,28 +334,27 @@ async function takeRasters(raw: RawRaster[], scale: number): Promise<PageRaster[
   return Promise.all(pending.map(async ({ index, bitmap }) => ({ index, scale, bitmap: await bitmap })));
 }
 
-function collect(report: RawCompileReport, elapsedMs: number, rasters: PageRaster[]): CompileResult {
-  absorb(report);
-  const pages = report.pages.map(({ index, ptr, len }) => ({
-    index,
-    svg: decoder.decode(wasm().take({ ptr, len })),
-  }));
+function collect(report: RawCompileReport, elapsedMs: number, rasters: DrawnPage[]): CompilePatch {
+  const svgs = new Map(report.pages.map(({ index, ptr, len }) => [index, decoder.decode(wasm().take({ ptr, len }))]));
   return {
-    published: report.published,
-    pages,
+    preview: {
+      published: report.published,
+      pageCount: report.pageCount,
+      pages: report.pageInfo.map(({ index, size, overlay }) => ({
+        index,
+        size,
+        ...overlay,
+        svg: svgs.get(index) ?? null,
+      })),
+      log: report.log,
+      diagnostics: report.diagnostics,
+    },
     rasters,
-    changed: report.changed,
-    removed: report.removed,
-    pageSizes: sent.pageSizes,
-    pageOverlays: sent.pageOverlays,
-    pageCount: report.pageCount,
-    log: sent.logLines.join("\n"),
     outcome: report.outcome,
     aborted: report.aborted,
     provisional: missedAwaitingIndex,
     tailPending: report.tailPending,
     messages: report.messages,
-    diagnostics: sent.diagnostics,
     stats: {
       elapsedMs,
       texMs: report.texMs,
@@ -402,6 +366,7 @@ function collect(report: RawCompileReport, elapsedMs: number, rasters: PageRaste
       replayCommands: report.replayCommands,
       reusedPrefix: report.reusedPrefix,
       shipouts: report.shipouts,
+      pagesChanged: report.changed.length,
       pagesFingerprinted: report.pagesFingerprinted,
       pagesRendered: report.pagesRendered,
       unsupportedPages: report.unsupportedPages,
@@ -471,12 +436,12 @@ async function handle(request: WorkerRequest): Promise<[Reply, Transferable[]?]>
       if (reply.status !== "compiled" && reply.status !== "passed") return [unexpected(reply)];
       compiledSinceOpen = true;
       const rasters = await takeRasters(reply.rasters, rasterScale ?? 0);
-      const result = collect(reply, elapsed, rasters);
+      const patch = collect(reply, elapsed, rasters);
       void flushUnsaved();
       const bitmaps = rasters.map(({ bitmap }) => bitmap);
       return reply.status === "passed"
-        ? [{ kind: "passed", result, changed: reply.rerun }, bitmaps]
-        : [{ kind: "compiled", result }, bitmaps];
+        ? [{ kind: "passed", patch, changed: reply.rerun }, bitmaps]
+        : [{ kind: "compiled", patch }, bitmaps];
     }
 
     case "raster": {

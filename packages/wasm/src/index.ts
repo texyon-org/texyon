@@ -13,17 +13,19 @@ export type {
   Link,
   Located,
   Outcome,
-  PageOverlay,
+  Page,
   PageRaster,
+  Preview,
   ProjectFiles,
-  RenderedPage,
   Severity,
   SourceSpot,
   SyncRect,
 } from "./protocol.js";
 
 import type {
+  CompilePatch,
   CompileResult,
+  DrawnPage,
   EngineCommand,
   EngineOptions,
   ExportResult,
@@ -38,6 +40,7 @@ import type {
   SourceUpsert,
   WorkerResponse,
 } from "./protocol.js";
+import { HeldPreview } from "./preview.js";
 import { spliceBetween } from "./splice.js";
 
 /** LaTeX rarely needs more than three passes, and some documents never settle. */
@@ -74,6 +77,7 @@ export class TexyonEngine {
   /** Sources as last sent, compared by identity. */
   #sentSources = new Map<string, SourceUpsert>();
   #nextSourceRevision = 1;
+  #preview = new HeldPreview();
 
   private constructor(worker: Worker, options: EngineOptions) {
     this.#worker = worker;
@@ -204,7 +208,7 @@ export class TexyonEngine {
           },
           "compiled",
         );
-        return reply.result;
+        return this.#present(reply.patch);
       } catch (error) {
         // The Worker's copies are unknown now, so the next compile sends every source whole.
         this.#sentSources.clear();
@@ -233,7 +237,7 @@ export class TexyonEngine {
   async raster(pages: number[], scale: number): Promise<PageRaster[]> {
     if (pages.length === 0) return [];
     return this.#queue(
-      async () => (await this.#call({ kind: "raster", pages, scale }, "rastered")).rasters,
+      async () => this.#stamp((await this.#call({ kind: "raster", pages, scale }, "rastered")).rasters),
     );
   }
 
@@ -241,25 +245,29 @@ export class TexyonEngine {
   async continueTail(): Promise<CompileResult | null> {
     return this.#queue(async () => {
       const reply = await this.#call({ kind: "continueTail" }, "compiled", "idle");
-      return reply.kind === "compiled" ? reply.result : null;
+      return reply.kind === "compiled" ? this.#present(reply.patch) : null;
     });
   }
 
   /** Typeset the whole document until its auxiliary files settle, then write a PDF. */
   async exportPdf(onStep?: (step: ExportStep) => void): Promise<ExportResult> {
     return this.#queue(async () => {
-      const tail: CompileResult[] = [];
-      let unsettled = true;
-      for (let pass = 1; pass <= MAX_PASSES && unsettled; pass++) {
-        onStep?.({ phase: "pass", pass });
-        const { result, changed } = await this.#call({ kind: "fullPass" }, "passed");
-        tail.push(result);
+      let result: CompileResult | null = null;
+      let unsettled: boolean;
+      let passes = 0;
+      do {
+        passes++;
+        onStep?.({ phase: "pass", pass: passes });
+        const { patch, changed } = await this.#call({ kind: "fullPass" }, "passed");
+        // Only the last pass's pixels are returned.
+        for (const { bitmap } of result?.rasters ?? []) bitmap.close();
+        result = this.#present(patch);
         if (result.aborted) throw new TexyonError(`the document did not finish: ${result.aborted}`);
         unsettled = changed;
-      }
+      } while (unsettled && passes < MAX_PASSES);
       onStep?.({ phase: "writing" });
       const { pdf, elapsedMs } = await this.#call({ kind: "export" }, "exported");
-      return { pdf, tail, unsettled, elapsedMs };
+      return { pdf, result, passes, unsettled, elapsedMs };
     });
   }
 
@@ -278,6 +286,22 @@ export class TexyonEngine {
     }
     this.#closed = true;
     this.#worker.terminate();
+  }
+
+  /** Apply a run's patch. Every run must get here, in order, for the preview to stay true. */
+  #present({ preview, rasters, ...run }: CompilePatch): CompileResult {
+    return { ...run, preview: this.#preview.absorb(preview), rasters: this.#stamp(rasters) };
+  }
+
+  /** Match pixels to the version of the page they show. */
+  #stamp(drawn: DrawnPage[]): PageRaster[] {
+    const { pages } = this.#preview.current;
+    return drawn.flatMap((raster) => {
+      const page = pages[raster.index];
+      if (page !== undefined) return [{ ...raster, version: page.version }];
+      raster.bitmap.close();
+      return [];
+    });
   }
 
   #queue<T>(operation: () => Promise<T>): Promise<T> {

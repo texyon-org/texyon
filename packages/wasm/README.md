@@ -11,13 +11,17 @@ const result = await engine.compile({
     "main.tex": source,
     "chapters/one.tex": chapter,
 });
-for (const page of result.pages) slots[page.index].innerHTML = page.svg;
+result.preview.pages.forEach((page, index) => {
+    if (shown[index] === page) return;
+    shown[index] = page;
+    slots[index].innerHTML = page.svg ?? "";
+});
 
 const { pdf } = await engine.exportPdf();
 ```
 
 The engine is resident. It keeps one document open, rewinds to the last
-checkpoint before an edit instead of starting over, and returns only the pages
+checkpoint before an edit instead of starting over, and redraws only the pages
 whose appearance changed. Everything runs in a Worker.
 
 ## Setup
@@ -64,10 +68,15 @@ every time: unchanged files cost nothing.
 the rest to `continueTail()`. `scale` is pixels per big point for a raster
 engine.
 
-The result is a patch: `pages` (SVG) or `rasters` for the changed pages,
-`changed` and `removed` indices, and `pageSizes` and `pageOverlays` (links and
-destinations) for every page. It also carries `log`, `diagnostics`, `outcome`
-and `stats`.
+The result carries the whole `preview`: every page (size, links, destinations,
+SVG for an SVG engine, and a `version`), the transcript by line, and the
+diagnostics. A page, list or preview that did not change keeps its identity, so
+compare with `===` to find what to redraw. Skipping results is safe.
+
+For a raster engine, `rasters` holds pixels of changed pages near the viewport.
+Each names the page `version` it shows, so pixels for a page that has moved on
+can be dropped. Close the bitmaps of a result you do not use. It also carries
+`outcome`, `aborted` and `stats`.
 
 ### `engine.continueTail()`
 
@@ -76,7 +85,8 @@ nothing is pending.
 
 ### `engine.raster(pages, scale)`
 
-Draws published pages of a raster engine at a new scale.
+Draws published pages of a raster engine at a new scale, each naming the page
+`version` it shows.
 
 ### `engine.forwardSearch(path, line)`, `engine.backwardSearch(page, hBp, vBp)`
 
@@ -90,8 +100,7 @@ Every command the document currently defines, for completion.
 ### `engine.exportPdf(onStep?)`
 
 Typesets the whole document until its auxiliary files settle, then writes a PDF
-with xdvipdfmx. The frames of those passes come back in `tail`, to apply like
-compile results.
+with xdvipdfmx. `result` is the last pass, and `passes` says how many ran.
 
 ### `engine.cancel()`, `engine.close()`
 

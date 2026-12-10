@@ -71,7 +71,7 @@ export interface Destination {
   yBp: number;
 }
 
-/** A page's links and destinations. */
+/** A page's links and destinations, as the session sends them. */
 export interface PageOverlay {
   /** Clickable regions. */
   links: Link[];
@@ -79,44 +79,44 @@ export interface PageOverlay {
   destinations: Destination[];
 }
 
-/** One page as SVG. */
-export interface RenderedPage {
-  /** Zero-based page index. */
-  index: number;
-  /** Self-contained SVG markup. */
-  svg: string;
+/** One page of the preview, replaced whenever anything about it changes. */
+export interface Page {
+  /** Width and height in big points. */
+  readonly size: readonly [number, number];
+  /** Clickable regions. */
+  readonly links: readonly Link[];
+  /** Named spots a link can reach. */
+  readonly destinations: readonly Destination[];
+  /** Self-contained SVG markup, or null for a raster engine. */
+  readonly svg: string | null;
+  /** Changes whenever the page does, and never repeats. */
+  readonly version: number;
+}
+
+/** The document as of one result. A part that did not change keeps its identity. */
+export interface Preview {
+  /** Every page. */
+  readonly pages: readonly Page[];
+  /** The TeX transcript, by line. */
+  readonly log: readonly string[];
+  /** Errors, warnings and info by source line. */
+  readonly diagnostics: readonly Diagnostic[];
 }
 
 /** One page drawn to pixels by a raster engine. */
 export interface PageRaster {
   /** Zero-based page index. */
   index: number;
+  /** The {@link Page.version} it shows. */
+  version: number;
   /** Pixels per big point. */
   scale: number;
   /** The opaque page. */
   bitmap: ImageBitmap;
 }
 
-/** What one compile produced, as a patch against the previous result. */
-export interface CompileResult {
-  /** Whether the run published a frame. When false, keep the current pages. */
-  published: boolean;
-  /** SVG for the changed pages, empty for a raster engine. */
-  pages: RenderedPage[];
-  /** Changed pages near the viewport, drawn at the compile's scale. */
-  rasters: PageRaster[];
-  /** Indices of the changed pages. */
-  changed: number[];
-  /** Indices the document no longer has. */
-  removed: number[];
-  /** Every page's width and height in big points. */
-  pageSizes: [number, number][];
-  /** Every page's links and destinations. */
-  pageOverlays: PageOverlay[];
-  /** Pages in the document. */
-  pageCount: number;
-  /** The full TeX transcript. */
-  log: string;
+/** How a run went, apart from what it changed. */
+export interface RunReport {
   /** How TeX graded the run. */
   outcome: Outcome;
   /** Why the run was abandoned, if it was. */
@@ -127,10 +127,16 @@ export interface CompileResult {
   tailPending: boolean;
   /** Status lines from the host and the renderer. */
   messages: string[];
-  /** Errors, warnings and info by source line. */
-  diagnostics: Diagnostic[];
   /** Timings and incremental statistics. */
   stats: CompileStats;
+}
+
+/** What one compile left the preview as. */
+export interface CompileResult extends RunReport {
+  /** The document now. */
+  preview: Preview;
+  /** Changed pages near the viewport, drawn at the compile's scale. */
+  rasters: PageRaster[];
 }
 
 /** What a compile cost and how much it skipped. */
@@ -155,6 +161,8 @@ export interface CompileStats {
   reusedPrefix: boolean;
   /** Pages the engine shipped. */
   shipouts: number;
+  /** Pages whose appearance changed. */
+  pagesChanged: number;
   /** Pages fingerprinted to find changes. */
   pagesFingerprinted: number;
   /** Pages drawn. */
@@ -241,8 +249,10 @@ export type ExportStep = { phase: "pass"; pass: number } | { phase: "writing" };
 export interface ExportResult {
   /** The PDF. */
   pdf: Uint8Array<ArrayBuffer>;
-  /** Frames from the full passes, to apply like compile results. */
-  tail: CompileResult[];
+  /** The last full pass. */
+  result: CompileResult;
+  /** Full passes run. */
+  passes: number;
   /** Whether the passes ran out before the document settled. */
   unsettled: boolean;
   /** Time in xdvipdfmx. */
@@ -259,6 +269,39 @@ export interface SourceUpsert {
 export interface SourceSplice extends SourceEdit {
   base: number;
   revision: number;
+}
+
+/** A list as last received, cut after `keep` items with `append` following. */
+export interface ListPatch<T> {
+  keep: number;
+  append: T[];
+}
+
+/** An added or changed page. */
+export interface ChangedPage extends PageOverlay {
+  index: number;
+  size: [number, number];
+  svg: string | null;
+}
+
+/** What one run changed in the preview, as the session sent it. */
+export interface PreviewPatch {
+  /** False for a run that kept the last frame, whose page fields are empty. */
+  published: boolean;
+  /** Pages after this patch. */
+  pageCount: number;
+  pages: ChangedPage[];
+  log: ListPatch<string>;
+  diagnostics: ListPatch<Diagnostic>;
+}
+
+/** Pixels before they are matched to a page version. */
+export type DrawnPage = Omit<PageRaster, "version">;
+
+/** {@link CompileResult} as the Worker sends it. */
+export interface CompilePatch extends RunReport {
+  preview: PreviewPatch;
+  rasters: DrawnPage[];
 }
 
 /** {@link EngineOptions} as sent to the Worker. */
@@ -296,12 +339,12 @@ export type Request =
 export type Reply =
   | { kind: "ok" }
   | { kind: "idle" }
-  | { kind: "compiled"; result: CompileResult }
-  | { kind: "passed"; result: CompileResult; changed: boolean }
+  | { kind: "compiled"; patch: CompilePatch }
+  | { kind: "passed"; patch: CompilePatch; changed: boolean }
   | { kind: "exported"; pdf: Uint8Array<ArrayBuffer>; elapsedMs: number }
   | { kind: "located"; located: Located | null; source: SourceSpot | null }
   | { kind: "commands"; commands: EngineCommand[] }
-  | { kind: "rastered"; rasters: PageRaster[] }
+  | { kind: "rastered"; rasters: DrawnPage[] }
   | { kind: "error"; message: string };
 
 /** A message the Worker sends unprompted. */
