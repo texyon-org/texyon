@@ -27,6 +27,38 @@ fn backward_moves_trailing_kern_and_glue_to_the_last_word() {
     assert_eq!(index.backward(0, 880, 195).unwrap().line, 4);
 }
 
+/// A beamer fragile frame: its body comes from a written `.vrb` with no name.
+const FRAGILE_FRAME: &str = "\
+Input:1:main.tex
+Input:2:
+{1
+[1,13:0,0:1000,1000,0
+(1,13:100,100:800,20,5
+g1,13:300,100
+)
+[1,13:100,300:800,400,0
+(2,5:100,400:800,20,5
+g2,5:300,400
+)
+]
+]
+}1
+";
+
+#[test]
+fn backward_skips_unnamed_files_for_the_enclosing_box() {
+    let index = SyncIndex::from_synctex(FRAGILE_FRAME);
+    let found = index.backward(0, 250, 395).unwrap();
+    assert_eq!((found.path.as_ref(), found.line), ("main.tex", 13));
+    assert_eq!((found.v, found.height), (300, 400));
+}
+
+#[test]
+fn backward_finds_nothing_without_a_named_box() {
+    let index = SyncIndex::from_synctex(&FRAGILE_FRAME.replace("Input:1:main.tex", "Input:1:"));
+    assert!(index.backward(0, 250, 395).is_none());
+}
+
 #[test]
 fn forward_normalizes_implicit_tex_name() {
     let index = SyncIndex::from_synctex(PARAGRAPH);

@@ -147,6 +147,13 @@ impl Page {
             .map(|(id, node)| (id as u32, node))
     }
 
+    /// The node and the boxes around it, innermost first.
+    pub(super) fn ancestors(&self, id: u32) -> impl Iterator<Item = &Node> {
+        iter::successors(Some(self.node(id)), |node| {
+            (node.parent != NIL).then(|| self.node(node.parent))
+        })
+    }
+
     pub(super) fn children(&self, id: u32) -> impl Iterator<Item = u32> + '_ {
         iter::successors(Some(self.node(id).child).filter(|&c| c != NIL), |&c| {
             Some(self.node(c).sibling).filter(|&s| s != NIL)

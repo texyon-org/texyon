@@ -369,11 +369,15 @@ impl SyncIndex {
     }
 
     /// The source position of a page point, like `synctex edit`.
+    ///
+    /// A point typeset from a file without a name, such as the `.vrb` a
+    /// beamer fragile frame writes and reads back, takes the closest
+    /// enclosing box from a named file.
     pub fn backward(&self, page_index: usize, h: i32, v: i32) -> Option<SyncRect> {
         let page = self.page(page_index)?;
-        let node = query::edit(&page, h, v)?;
-        let node = page.node(node);
-        self.rect(page_index, node.tag, node.line, node.geometry())
+        let hit = query::edit(&page, h, v)?;
+        page.ancestors(hit)
+            .find_map(|node| self.rect(page_index, node.tag, node.line, node.geometry()))
     }
 
     fn rect(&self, page_index: usize, tag: i32, line: i32, geometry: [i32; 5]) -> Option<SyncRect> {
@@ -385,7 +389,7 @@ impl SyncIndex {
         };
         Some(SyncRect {
             page_index,
-            path: Arc::clone(self.names.get(&tag)?),
+            path: Arc::clone(self.names.get(&tag).filter(|name| !name.is_empty())?),
             line: usize::try_from(line).ok()?,
             h,
             v,
