@@ -195,6 +195,6 @@ fn plain_format() {
     test_format_generation(
         "plain.tex",
         "plain.fmt",
-        "131adb78ab1061866544602d622792e03c5bf512aa571c6e95c8183ec8b92a02",
+        "c8b5a9db85188db5a47121191ca451401cbddc9611caf9c55a6f22b706c50112",
     )
 }
