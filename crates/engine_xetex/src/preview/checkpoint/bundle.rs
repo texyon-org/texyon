@@ -76,6 +76,8 @@ pub(crate) struct EngineBundle {
     input: InputBundle,
     fonts: FontBundle,
     hyph: HyphBundle,
+    /// What `measure` found at capture, as a bundle never changes after it.
+    bytes: usize,
 }
 
 impl EngineBundle {
@@ -87,7 +89,7 @@ impl EngineBundle {
         // Page facts belong to the operation, not to replayable state.
         let mut shipout = st.shipout.clone();
         let dvi = take(&mut shipout.dvi).into_checkpoint();
-        Self {
+        let mut bundle = Self {
             config: st.config,
             errors: st.errors.clone(),
             random: st.random.clone(),
@@ -104,7 +106,10 @@ impl EngineBundle {
             input: InputBundle::capture(&st.input),
             fonts: FontBundle::capture(&st.fonts),
             hyph: HyphBundle::capture(&st.hyph, previous.map(|b| &b.hyph)),
-        }
+            bytes: 0,
+        };
+        bundle.bytes = bundle.measure();
+        bundle
     }
 
     pub(crate) fn restore(&self, st: &mut EngineState) {
@@ -133,6 +138,10 @@ impl EngineBundle {
     }
 
     pub(crate) fn allocated_bytes(&self) -> usize {
+        self.bytes
+    }
+
+    fn measure(&self) -> usize {
         self.dvi.buffer_capacity()
             + self
                 .synctex

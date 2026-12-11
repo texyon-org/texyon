@@ -1,7 +1,6 @@
 //! Reverse-delta checkpoint ladder.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
 
 use crate::preview::journal::{Delta, EngineDelta, Journaled};
 use crate::preview::replay::fence::ReplayFence;
@@ -20,15 +19,30 @@ fn seal_compact(st: &mut EngineState) -> EngineDelta {
     delta
 }
 
-/// Folds the undo delta of a dropped rung into its successor's.
-fn absorb_older(delta: &mut EngineDelta, older: EngineDelta) {
-    delta.compose_with_older(older);
-    delta.compact();
+/// A rung's undo delta with its size, kept together so accounting never walks the delta.
+#[derive(Clone)]
+struct Undo {
+    delta: EngineDelta,
+    bytes: usize,
+}
+
+impl Undo {
+    fn new(delta: EngineDelta) -> Self {
+        let bytes = delta.allocated_bytes();
+        Self { delta, bytes }
+    }
+
+    /// Folds the undo of a dropped rung into this one, its successor's.
+    fn absorb_older(&mut self, older: Undo) {
+        self.delta.compose_with_older(older.delta);
+        self.delta.compact();
+        self.bytes = self.delta.allocated_bytes();
+    }
 }
 
 struct Rung<B> {
     /// Reverse delta to the predecessor, absent only on rung 0.
-    undo: Option<EngineDelta>,
+    undo: Option<Undo>,
     bundle: B,
     clock: u64,
     resumable: bool,
@@ -123,7 +137,7 @@ impl<B> CheckpointLadder<B> {
         fence: Option<ReplayFence>,
     ) -> usize {
         self.rungs.push(Rung {
-            undo: Some(seal_compact(st)),
+            undo: Some(Undo::new(seal_compact(st))),
             bundle,
             clock,
             resumable,
@@ -146,7 +160,13 @@ impl<B> CheckpointLadder<B> {
         let open = st.seal();
         st.apply(&open);
         for rung in self.rungs[target + 1..].iter().rev() {
-            st.apply(rung.undo.as_ref().expect("non-base rung without undo"));
+            st.apply(
+                &rung
+                    .undo
+                    .as_ref()
+                    .expect("non-base rung without undo")
+                    .delta,
+            );
         }
         restore(st, &self.rungs[target].bundle);
         self.rungs.truncate(target + 1);
@@ -160,13 +180,11 @@ impl<B> CheckpointLadder<B> {
         }
         let removed = self.rungs.remove(index);
         let older = removed.undo.expect("interior rung without undo");
-        absorb_older(
-            self.rungs[index]
-                .undo
-                .as_mut()
-                .expect("successor rung without undo"),
-            older,
-        );
+        self.rungs[index]
+            .undo
+            .as_mut()
+            .expect("successor rung without undo")
+            .absorb_older(older);
         true
     }
 
@@ -406,7 +424,7 @@ impl CheckpointLadder<EngineBundle> {
             source: None,
             clock: st.scanner.logical_clock,
             protected,
-            undo: Some(Cow::Owned(st.snapshot())),
+            undo: Some(Cow::Owned(Undo::new(st.snapshot()))),
         });
         let planned_bytes = |plan: &[PlannedRung]| {
             ladder_bytes(plan.iter().map(|planned| {
@@ -484,28 +502,23 @@ struct PlannedRung<'a> {
     source: Option<usize>,
     clock: u64,
     protected: bool,
-    undo: Option<Cow<'a, EngineDelta>>,
+    undo: Option<Cow<'a, Undo>>,
 }
 
 /// Counts each shared hyphen table once, keyed by its Arc allocation.
 fn ladder_bytes<'a>(
-    rungs: impl Iterator<
-        Item = (
-            &'a EngineBundle,
-            Option<&'a ReplayFence>,
-            Option<&'a EngineDelta>,
-        ),
-    >,
+    rungs: impl Iterator<Item = (&'a EngineBundle, Option<&'a ReplayFence>, Option<&'a Undo>)>,
 ) -> usize {
     let mut total = 0;
-    let mut shared = HashSet::new();
+    let mut shared = Vec::new();
     for (bundle, fence, undo) in rungs {
         total += RUNG_CONTAINER_ALLOWANCE
             + bundle.allocated_bytes()
             + fence.map_or(0, ReplayFence::allocated_bytes)
-            + undo.map_or(0, EngineDelta::allocated_bytes);
+            + undo.map_or(0, |undo| undo.bytes);
         let (identity, bytes) = bundle.shared_hyph_tables();
-        if shared.insert(identity) {
+        if !shared.contains(&identity) {
+            shared.push(identity);
             total += bytes;
         }
     }
@@ -549,14 +562,12 @@ fn drop_planned_rung(plan: &mut Vec<PlannedRung>, index: usize) {
         .undo
         .expect("interior planned rung without undo")
         .into_owned();
-    absorb_older(
-        plan[index]
-            .undo
-            .as_mut()
-            .expect("planned successor without undo")
-            .to_mut(),
-        older,
-    );
+    plan[index]
+        .undo
+        .as_mut()
+        .expect("planned successor without undo")
+        .to_mut()
+        .absorb_older(older);
 }
 
 #[cfg(test)]
