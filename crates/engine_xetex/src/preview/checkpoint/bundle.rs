@@ -13,7 +13,7 @@ use crate::base::units::{BufPos, FontId, MemPtr, PoolPos, PrimNum, SavePtr, Scal
 use crate::build::extension::SourceSpecials;
 use crate::build::hyphenation::{HyphState, TriePtr};
 use crate::build::main_control::InterCharState;
-use crate::ffi::teckit_icu::FontMappingHandle;
+use crate::ffi::teckit::FontMappingHandle;
 use crate::fonts::tfm::FontMetrics;
 use crate::fonts::{FontEngineHandle, FontState, LigChar, ParamSpan, ProtrusionCodes};
 use crate::memory::glue_store::{GlueSpecId, GlueStoreMarks};
@@ -575,8 +575,6 @@ impl FontBundle {
         let FontState {
             loaded_font_mapping,
             loaded_font_flags,
-            brk_iter: _,
-            brk_locale_str_num: _,
             font_layout_engine,
             font_mapping,
             loaded_font_letter_space,
@@ -639,8 +637,6 @@ impl FontBundle {
         dst.font_mapping.as_mut_slice()[..self.mappings.len()].clone_from_slice(&self.mappings);
         dst.metrics.as_mut_slice()[..self.metrics.len()].clone_from_slice(&self.metrics);
         dst.params.restore_len(self.param_words);
-        // The ICU iterator points into transient text and is rebuilt lazily.
-        dst.release_linebreak_state();
         // Slots reused after the checkpoint may have emitted font definitions
         // in the abandoned timeline, so they must start unused.
         let restored_font_count = (self.font_ptr.raw() + 1).max(0) as usize;

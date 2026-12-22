@@ -1,15 +1,13 @@
 //! Open input files: where their bytes come from and how they decode.
 
-use std::ptr::NonNull;
 use std::sync::Arc;
 
 use texyon_bridge_core::{EOF, InputId};
 
-use crate::ffi::teckit_icu::with_c_str;
 use crate::files::engine_io::EngineIo;
 use crate::preview::replay::adapter::{MemoryInputId, ReplaySources};
 
-/// A fixed-width encoding the engine decodes itself.
+/// How an input's bytes become characters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Encoding {
     Utf8,
@@ -17,93 +15,25 @@ pub(crate) enum Encoding {
     Utf16Le,
     /// Each byte is one character.
     Raw,
+    /// Decoded a line at a time.
+    Named(&'static encoding_rs::Encoding),
 }
 
-/// How an input's bytes become characters.
-pub(crate) enum Decoder {
-    Plain(Encoding),
-    Icu(IcuConverter),
-}
-
-impl Decoder {
-    fn plain(&self) -> Option<Encoding> {
-        match self {
-            Decoder::Plain(encoding) => Some(*encoding),
-            Decoder::Icu(_) => None,
+impl Encoding {
+    /// The encoding with WHATWG label `name`.
+    pub(crate) fn named(name: &[u8]) -> Option<Encoding> {
+        let encoding = encoding_rs::Encoding::for_label_no_replacement(name)?;
+        // WHATWG reads the Latin-1 and ASCII labels as windows-1252 too.
+        if encoding == encoding_rs::WINDOWS_1252 && !name.ends_with(b"1252") {
+            return Some(Encoding::Raw);
         }
-    }
-}
-
-// ICU checks the incoming UErrorCode, so it must be zeroed before each call.
-unsafe extern "C" {
-    #[link_name = concat!("ucnv_open", env!("ICU_VERSION_SUFFIX"))]
-    fn ucnv_open(converter_name: *const libc::c_char, err: *mut i32) -> *mut libc::c_void;
-    #[link_name = concat!("ucnv_close", env!("ICU_VERSION_SUFFIX"))]
-    fn ucnv_close(converter: *mut libc::c_void);
-    #[link_name = concat!("ucnv_toAlgorithmic", env!("ICU_VERSION_SUFFIX"))]
-    fn ucnv_toAlgorithmic(
-        algorithmic_type: libc::c_int,
-        cnv: *mut libc::c_void,
-        target: *mut libc::c_char,
-        target_capacity: i32,
-        source: *const libc::c_char,
-        source_length: i32,
-        err: *mut i32,
-    ) -> i32;
-}
-
-#[cfg(target_endian = "little")]
-const UCNV_UTF32_NATIVE_ENDIAN: libc::c_int = 8;
-#[cfg(target_endian = "big")]
-const UCNV_UTF32_NATIVE_ENDIAN: libc::c_int = 7;
-
-/// An open ICU converter, closed on drop.
-pub(crate) struct IcuConverter(NonNull<libc::c_void>);
-
-impl IcuConverter {
-    /// Opens the converter called `name`, or returns ICU's error code.
-    pub(crate) fn open(name: &[u8]) -> Result<Self, libc::c_int> {
-        let mut err: i32 = 0;
-        let cnv = with_c_str(name, |name| {
-            // SAFETY: `name` is NUL-terminated and `err` is a valid out-parameter.
-            unsafe { ucnv_open(name, &mut err) }
-        });
-        NonNull::new(cnv).map(IcuConverter).ok_or(err)
-    }
-
-    /// Converts `source` into native-endian UTF-32 in `target`, returning the
-    /// bytes written and ICU's error code.
-    pub(crate) fn decode(&mut self, target: &mut [u8], source: &[u8]) -> (i32, libc::c_int) {
-        let mut err: i32 = 0;
-        let capacity = i32::try_from(target.len()).unwrap_or(i32::MAX);
-        let length = i32::try_from(source.len()).unwrap_or(i32::MAX);
-        // SAFETY: the converter is open, both buffers are valid for the lengths
-        // passed and `err` is a valid out-parameter.
-        let len = unsafe {
-            ucnv_toAlgorithmic(
-                UCNV_UTF32_NATIVE_ENDIAN,
-                self.0.as_ptr(),
-                target.as_mut_ptr().cast(),
-                capacity,
-                source.as_ptr().cast(),
-                length,
-                &mut err,
-            )
-        };
-        (len, err)
-    }
-}
-
-impl Drop for IcuConverter {
-    fn drop(&mut self) {
-        // SAFETY: the converter was opened by `open` and is closed only here.
-        unsafe { ucnv_close(self.0.as_ptr()) };
+        Some(Encoding::Named(encoding))
     }
 }
 
 /// An open input file: its whole contents and how they decode.
 pub(crate) struct InputFile {
-    pub(crate) decoder: Decoder,
+    pub(crate) encoding: Encoding,
     /// The last line ended at a CR, so a LF right after it belongs to that line.
     pub(crate) pending_lf: bool,
     /// A UTF-16 unit read past an unpaired high surrogate, returned next.
@@ -146,7 +76,7 @@ impl InputFile {
         close_failed: bool,
     ) -> Self {
         InputFile {
-            decoder: Decoder::Plain(Encoding::Raw),
+            encoding: Encoding::Raw,
             pending_lf: false,
             saved: None,
             bytes,
@@ -199,11 +129,11 @@ impl InputFile {
         }
     }
 
-    /// The fence checkpoint of a snapshot input decoded by the engine itself.
+    /// The fence checkpoint of a snapshot input.
     pub(crate) fn checkpoint(&self) -> Option<InputFileCheckpoint> {
         Some(InputFileCheckpoint {
             id: self.replay?,
-            encoding: self.decoder.plain()?,
+            encoding: self.encoding,
             pending_lf: self.pending_lf,
             saved: self.saved,
         })
@@ -213,10 +143,27 @@ impl InputFile {
     pub(crate) fn restore(replay: &mut ReplaySources, checkpoint: &InputFileCheckpoint) -> Self {
         let (bytes, pos) = replay.contents(checkpoint.id);
         InputFile {
-            decoder: Decoder::Plain(checkpoint.encoding),
+            encoding: checkpoint.encoding,
             pending_lf: checkpoint.pending_lf,
             saved: checkpoint.saved,
             ..Self::over(bytes, pos, Some(checkpoint.id), false)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Encoding;
+
+    #[test]
+    fn latin_1_labels_are_bytes_but_windows_1252_is_not() {
+        for name in ["ISO-8859-1", "latin1", "us-ascii"] {
+            assert_eq!(Encoding::named(name.as_bytes()), Some(Encoding::Raw));
+        }
+        assert_eq!(
+            Encoding::named(b"cp1252"),
+            Some(Encoding::Named(encoding_rs::WINDOWS_1252))
+        );
+        assert_eq!(Encoding::named(b"iso-2022-kr"), None);
     }
 }

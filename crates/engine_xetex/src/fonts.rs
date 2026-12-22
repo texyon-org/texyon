@@ -8,7 +8,7 @@ use std::rc::Rc;
 use crate::base::consts::{EMPTY_STRING, NULL_FONT, TOO_BIG_CHAR};
 use crate::base::params::IntPar;
 use crate::base::units::{FontId, Scaled, StrNumber};
-use crate::ffi::teckit_icu::{FontMappingHandle, LinebreakHandle};
+use crate::ffi::teckit::FontMappingHandle;
 use crate::files::engine_io::FileFormat;
 use crate::files::io::{FileName, ScannedName, open_input_file};
 pub(crate) use crate::fonts::ext::native::FontEngineHandle;
@@ -675,8 +675,6 @@ fn load_native_font(st: &mut EngineState, font: FontSpec, name: &[u8]) -> Result
 pub(crate) struct FontState {
     pub loaded_font_mapping: Option<Arc<FontMappingHandle>>,
     pub loaded_font_flags: i8,
-    pub brk_iter: Option<LinebreakHandle>,
-    pub brk_locale_str_num: StrNumber,
     pub font_layout_engine: PerFont<Option<Rc<FontEngineHandle>>>,
     pub font_mapping: PerFont<Option<Arc<FontMappingHandle>>>,
     pub loaded_font_letter_space: Scaled,
@@ -716,8 +714,6 @@ impl Default for FontState {
         Self {
             loaded_font_mapping: None,
             loaded_font_flags: 0,
-            brk_iter: None,
-            brk_locale_str_num: StrNumber::from_raw(0),
             font_layout_engine: PerFont::default(),
             font_mapping: PerFont::default(),
             loaded_font_letter_space: Scaled::ZERO,

@@ -395,3 +395,30 @@ fn sfcode_and_char_class_share_a_slot_without_clobbering() {
                   \XeTeXcharclass`a=4096 \showthe\sfcode`a");
     assert_eq!(r.shown(), ["999", "7", "7", "1"]);
 }
+
+#[test]
+fn an_input_file_is_read_in_its_named_encoding() {
+    let read = |encoding: &str| {
+        let r = run(&format!(
+            r#"\immediate\openout1=enc.tex \immediate\write1{{é}}\immediate\closeout1
+            \XeTeXdefaultencoding "{encoding}" \openin1=enc.tex
+            \endlinechar=-1 \read1 to\x \message{{<\x>}}"#
+        ));
+        let start = r.log.find('<').expect("a message") + 1;
+        let end = r.log[start..].find('>').expect("its end");
+        r.log[start..start + end].to_owned()
+    };
+    assert_eq!(read("windows-1251"), "Г©");
+    assert_eq!(read("KOI8-R"), "ц╘");
+    assert_eq!(read("utf-8"), "é");
+    assert_eq!(read("iso-8859-1"), "Ã©");
+}
+
+#[test]
+fn an_unknown_encoding_is_reported_and_reads_bytes() {
+    let r = run(r#"\XeTeXdefaultencoding "no-such-code""#);
+    assert_eq!(
+        r.lines_starting("Unknown encoding"),
+        ["Unknown encoding `no-such-code'; reading as raw bytes"]
+    );
+}

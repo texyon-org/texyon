@@ -21,7 +21,6 @@ runs:
           libgraphite2-dev
           libfontconfig1-dev
           libfuse2
-          libicu-dev
           libssl-dev
           openssl
           zlib1g-dev
@@ -49,7 +48,6 @@ runs:
         pkgs="
           freetype
           graphite2
-          icu4c
           libpng
           openssl"
         if [[ $INSTALL_ALL_DEPS == True ]] ; then
@@ -57,9 +55,6 @@ runs:
         fi
 
         brew install $pkgs
-        cellar=$(brew --cellar)
-        icupcdir="$(echo $cellar/icu4c*/*/lib/pkgconfig)"
-        echo "PKG_CONFIG_PATH=$icupcdir" >> "$GITHUB_ENV"
     - name: "Set MSYS64 paths (Windows)"
       if: ${{ runner.os == 'Windows' }}
       shell: pwsh
@@ -72,7 +67,6 @@ runs:
           mingw-w64-x86_64-toolchain \
           mingw-w64-x86_64-pkgconf \
           mingw-w64-x86_64-fontconfig \
-          mingw-w64-x86_64-freetype \
-          mingw-w64-x86_64-icu
+          mingw-w64-x86_64-freetype
         # Format file locking issue workaround:
         echo "RUST_TEST_THREADS=1" >> "$GITHUB_ENV"

@@ -55,7 +55,7 @@ tldocs/generic/pst-perspective/pst-perspective-docEN	upstream stops at its 5M-wo
 tldocs/latex/pgf-interference/pgf-interference-en	upstream stops at its 5M-word main memory, TeXyoN's memory is larger and typesets the whole document
 tldocs/latex/pgf-interference/pgf-interference-de	upstream stops at its 5M-word main memory, TeXyoN's memory is larger and typesets the whole document
 arxiv/2603.01379	main file in tex/ with figures in fig/: TeXyoN's CLI resolves paths from the main file's directory, upstream from the working directory
-tldocs/latex/thaienum/thaienum	Thai line breaking comes from ICU: TeXyoN links the system ICU (74 here), upstream TeX Live 2025 ships ICU 76.1
+tldocs/latex/thaienum/thaienum	Thai line breaking comes from a dictionary: TeXyoN uses ICU4X, upstream TeX Live uses ICU4C
 tldocs/generic/pst-3d/pst-3d-doc	upstream aborts with "bad native font flag" at an OpenType math accent over a TFM letter, TeXyoN typesets the rest (UPSTREAM_BUGS.md 24)
 tldocs/generic/pst-arrow/pst-arrow-doc	upstream aborts with "bad native font flag" at an OpenType math accent over a TFM letter, TeXyoN typesets the rest (UPSTREAM_BUGS.md 24)
 tldocs/generic/pst-bezier/pst-bezier-doc	upstream aborts with "bad native font flag" at an OpenType math accent over a TFM letter, TeXyoN typesets the rest (UPSTREAM_BUGS.md 24)

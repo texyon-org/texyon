@@ -877,7 +877,6 @@ pub(crate) fn cleanup(st: &mut EngineState) {
     st.shipout.dvi.release_buffer();
 
     texyon_xetex_layout::FontManager::destroy();
-    st.fonts.release_linebreak_state();
 
     st.fonts.font_layout_engine.as_mut_slice().fill(None);
     st.fonts.font_mapping.as_mut_slice().fill(None);

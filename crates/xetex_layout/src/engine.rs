@@ -207,17 +207,10 @@ impl<'a> LayoutEngine<'a> {
         self.font.hb_font().face().has_ot_math_data()
     }
 
-    /// Get the default direction
-    pub fn default_dir(&self) -> u8 {
-        pub const UBIDI_DEFAULT_LTR: u8 = 0xFE;
-        pub const UBIDI_DEFAULT_RTL: u8 = 0xFF;
-
+    /// Whether the script reads right to left
+    pub fn default_rtl(&self) -> bool {
         let script = self.last_run.get().script;
-        if script.get_horizontal_direction() == hb::Direction::Rtl {
-            UBIDI_DEFAULT_RTL
-        } else {
-            UBIDI_DEFAULT_LTR
-        }
+        script.get_horizontal_direction() == hb::Direction::Rtl
     }
 
     /// Check whether we're using the graphite shaper

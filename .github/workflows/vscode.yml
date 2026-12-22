@@ -77,14 +77,14 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.include) }}
     runs-on: ${{ matrix.image }}
-    # A cold vcpkg cache rebuilds ICU and friends.
+    # A cold vcpkg cache rebuilds every C library.
     timeout-minutes: 120
     permissions:
       contents: write
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
       VCPKG_OVERLAY_PORTS: ${{ github.workspace }}/build/vcpkg/vcpkg-ports
-      # Host tools (ICU's among them) otherwise build as a second, debug+release copy.
+      # Host tools otherwise build as a second, debug+release copy.
       VCPKG_DEFAULT_HOST_TRIPLET: ${{ matrix.vcpkg-triplet }}
       VCPKGRS_TRIPLET: ${{ matrix.vcpkg-triplet }}
     steps:

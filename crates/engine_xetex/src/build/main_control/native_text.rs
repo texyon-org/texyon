@@ -4,7 +4,7 @@ use std::mem;
 use std::ops::{Deref, Range};
 
 use crate::base::utf8::utf16_units;
-use crate::ffi::teckit_icu::FontMappingHandle;
+use crate::ffi::teckit::FontMappingHandle;
 use crate::print::errors::{Abort, Capacity};
 
 /// Scratch buffers for native text, kept for their allocations and dead between uses.

@@ -150,7 +150,7 @@ mod tests {
     use super::*;
     use crate::base::units::BufPos;
     use crate::files::engine_io::FileFormat;
-    use crate::files::input_file::{Decoder, Encoding};
+    use crate::files::input_file::Encoding;
     use crate::files::io::input_line;
     use crate::scanning::input::InputBuffer;
 
@@ -305,7 +305,7 @@ mod tests {
 
     fn reader(state: &mut EngineState, handle: usize) -> InputFile {
         let mut file = InputFile::open(&mut state.io, handle).unwrap();
-        file.decoder = Decoder::Plain(Encoding::Utf8);
+        file.encoding = Encoding::Utf8;
         file
     }
 

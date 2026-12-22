@@ -22,14 +22,14 @@ Clone with submodules, since HarfBuzz is built from source:
 git clone --recurse-submodules https://github.com/texyon-org/texyon
 ```
 
-The engine links fontconfig, FreeType, Graphite2, ICU, libpng, OpenSSL and zlib. On Debian or Ubuntu:
+The engine links fontconfig, FreeType, Graphite2, libpng, OpenSSL and zlib. On Debian or Ubuntu:
 
 ```sh
 sudo apt install build-essential pkg-config libfontconfig1-dev libfreetype-dev \
-  libgraphite2-dev libicu-dev libpng-dev libssl-dev zlib1g-dev
+  libgraphite2-dev libpng-dev libssl-dev zlib1g-dev
 ```
 
-On macOS, `brew install pkg-config freetype graphite2 icu4c libpng openssl`, with Homebrew's `icu4c` on `PKG_CONFIG_PATH`. Windows builds with MSVC and vcpkg, see [`packages/vscode/README.md`](packages/vscode/README.md).
+On macOS, `brew install pkg-config freetype graphite2 libpng openssl`. Windows builds with MSVC and vcpkg, see [`packages/vscode/README.md`](packages/vscode/README.md).
 
 Then:
 

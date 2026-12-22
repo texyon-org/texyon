@@ -76,10 +76,6 @@ build scripts use whenever the target family is wasm. **MuPDF** is built by
 `cargo xtask deps --mupdf`, separately because it is 145 MB of source under the
 AGPL. WASI has no `mkstemp`, so its temp-file helper throws instead.
 
-Two are not vendored:
-
-- **fontconfig** has nothing to find in a browser. The crate supplies the API
-  and reports no match. Fonts named by file, such as fontspec's `Path=`, work.
-- **ICU** would mean about 30 MB of locale data. XeTeX uses thirteen of its
-  functions, reimplemented on `unicode-bidi`, `icu_segmenter` and `encoding_rs`
-  in [`crates/bridge_icu/src/wasm_shim.rs`](../bridge_icu/src/wasm_shim.rs).
+**fontconfig** is not vendored, since it has nothing to find in a browser. The
+crate supplies the API and reports no match. Fonts named by file, such as
+fontspec's `Path=`, work.

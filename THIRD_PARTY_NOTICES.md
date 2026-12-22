@@ -109,7 +109,8 @@ binary:
 - **FreeType**, used under the FreeType License. Portions of this software are
   copyright (C) 2006-2025 The FreeType Project (www.freetype.org). All rights
   reserved.
-- **ICU**, Unicode License v3. Copyright (C) 2016-2025 Unicode, Inc.
+- **ICU4X** (`icu_segmenter`), Unicode License v3. Copyright (C) 2020-2024
+  Unicode, Inc.
 - **Graphite2**, used under the Mozilla Public License 2.0. Copyright (C) 2010
   SIL International.
 - **Fontconfig**, MIT-style license. Copyright (C) 2000-2007 Keith Packard and

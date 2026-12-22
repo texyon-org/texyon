@@ -14,9 +14,10 @@ use super::{FontEngineHandle, FontSize, OTGR_FONT_FLAG};
 use crate::base::codes::{ConvertCode, LastItemCode};
 use crate::base::params::IntPar;
 use crate::base::units::{FontId, Scaled};
-use crate::ffi::teckit_icu::{FontMappingHandle, hb_tag};
+use crate::ffi::teckit::{FontMappingHandle, hb_tag};
 use crate::files::engine_io::{EngineIo, FileFormat};
-use crate::files::io::{AUTO, ICUMAPPING, RAW, UTF8, UTF16BE, UTF16LE, icu_converter_exists};
+use crate::files::input_file::Encoding;
+use crate::files::io::{AUTO, ICUMAPPING, RAW, UTF8, UTF16BE, UTF16LE};
 use crate::print::errors::Abort;
 use crate::print::{
     begin_diagnostic, end_diagnostic, font_feature_warning, font_mapping_warning, print, print_nl,
@@ -24,6 +25,7 @@ use crate::print::{
 };
 use crate::state::EngineState;
 
+mod bidi;
 pub(super) mod native;
 
 const HB_TAG_NONE: u32 = 0;
@@ -139,7 +141,7 @@ fn read_rgb_a(s: &mut &[u8]) -> u32 {
     (rgb_value << 8) + if digits == 2 { alpha } else { 0xFF }
 }
 
-/// The input mode named `bytes`, with the ICU converter name string
+/// The input mode named `bytes`, with the encoding name string
 /// for `ICUMAPPING`.
 pub(crate) fn get_encoding_mode_and_info(
     st: &mut EngineState,
@@ -158,7 +160,7 @@ pub(crate) fn get_encoding_mode_and_info(
         }
     }
 
-    if icu_converter_exists(bytes).is_err() {
+    if Encoding::named(bytes).is_none() {
         begin_diagnostic(st);
         print_nl(st, b'U');
         print(st, "nknown encoding `");

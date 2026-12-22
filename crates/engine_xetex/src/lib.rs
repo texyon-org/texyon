@@ -178,8 +178,8 @@ impl TexEngine {
 }
 
 mod linkage {
-    // Anonymous imports deliberately make Cargo link these bridge crates.
-    use {texyon_bridge_icu as _, texyon_pdf_io as _};
+    // Anonymous imports deliberately make Cargo link this crate.
+    use texyon_pdf_io as _;
 }
 
 #[test]

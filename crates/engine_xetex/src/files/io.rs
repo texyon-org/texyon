@@ -13,15 +13,15 @@ use crate::base::units::{BufPos, StrNumber};
 use crate::base::utf8;
 use crate::base::utf8::{BYTES_FROM_UTF8, OFFSETS_FROM_UTF8, next_utf8_char};
 use crate::engine::output_file_extension;
-pub(crate) use crate::ffi::teckit_icu::FontMappingHandle;
+pub(crate) use crate::ffi::teckit::FontMappingHandle;
 use crate::files::engine_io::{EngineIo, FileFormat};
-use crate::files::input_file::{Decoder, Encoding, IcuConverter, InputFile};
+use crate::files::input_file::{Encoding, InputFile};
 use crate::files::output_file::OutputFile;
 use crate::print::diagnostic::warn_host;
 use crate::print::errors::{Abort, FilePrompt, prompt_file_name};
 use crate::print::{
     Selector, TexPrint, bad_utf8_warning, begin_diagnostic, end_diagnostic, log_putc, print,
-    print_char, print_file_name, print_int, print_ln, print_nl, show_token_list,
+    print_char, print_file_name, print_ln, print_nl, show_token_list,
 };
 use crate::scanning::input::{
     InputName, InputSlot, NEW_LINE, back_input, begin_file_reading, end_file_reading,
@@ -79,8 +79,7 @@ pub(crate) fn input_slot_line(st: &mut EngineState, slot: FileSlot) -> Result<bo
     result
 }
 
-/// Switches the file in `slot` to `mode`. On the terminal the switch only reports
-/// a converter that fails to open.
+/// Switches the file in `slot` to `mode`.
 pub(crate) fn set_slot_encoding(
     st: &mut EngineState,
     slot: FileSlot,
@@ -89,22 +88,15 @@ pub(crate) fn set_slot_encoding(
 ) -> Result<(), Abort> {
     let mut taken = mem::take(slot.get(st));
     match &mut taken {
-        InputSlot::Empty => {}
-        InputSlot::Terminal => {
-            decoder_for(st, mode, encoding_data);
-        }
+        InputSlot::Empty | InputSlot::Terminal => {}
         InputSlot::Open(file) => {
-            if let Some(decoder) = decoder_for(st, mode, encoding_data) {
-                file.decoder = decoder;
+            if let Some(encoding) = encoding_for(st, mode, encoding_data) {
+                file.encoding = encoding;
             }
         }
     }
     *slot.get(st) = taken;
     Ok(())
-}
-
-pub(crate) fn icu_converter_exists(name: &[u8]) -> Result<(), libc::c_int> {
-    IcuConverter::open(name).map(drop)
 }
 
 fn utf32_bytes(units: &[u32]) -> &[u8] {
@@ -195,42 +187,25 @@ pub(crate) fn u_open_in(
         f.sync(&mut st.io);
     }
 
-    if let Some(decoder) = decoder_for(st, mode, encoding_data) {
-        f.decoder = decoder;
+    if let Some(encoding) = encoding_for(st, mode, encoding_data) {
+        f.encoding = encoding;
     }
     Ok(Some((Box::new(f), found)))
 }
 
-/// The decoder for input mode `mode`, `None` for a mode that names none. A
-/// converter that fails to open is reported and reads raw bytes.
-fn decoder_for(st: &mut EngineState, mode: i32, encoding_data: i32) -> Option<Decoder> {
-    let encoding = match mode {
-        UTF8 => Encoding::Utf8,
-        UTF16BE => Encoding::Utf16Be,
-        UTF16LE => Encoding::Utf16Le,
-        RAW => Encoding::Raw,
+/// The encoding for input mode `mode`, `None` for a mode that names none.
+fn encoding_for(st: &EngineState, mode: i32, encoding_data: i32) -> Option<Encoding> {
+    match mode {
+        UTF8 => Some(Encoding::Utf8),
+        UTF16BE => Some(Encoding::Utf16Be),
+        UTF16LE => Some(Encoding::Utf16Le),
+        RAW => Some(Encoding::Raw),
         ICUMAPPING => {
-            let name = st
-                .strings
-                .texstring_bytes(StrNumber::from_raw(encoding_data));
-            match IcuConverter::open(&name) {
-                Ok(cnv) => return Some(Decoder::Icu(cnv)),
-                Err(err) => {
-                    begin_diagnostic(st);
-                    print_nl(st, b'E');
-                    print(st, "rror ");
-                    print_int(st, err);
-                    print(st, " creating Unicode converter for `");
-                    print(st, &name[..]);
-                    print(st, "'; reading as raw bytes");
-                    end_diagnostic(st, true);
-                    Encoding::Raw
-                }
-            }
+            let name = StrNumber::from_raw(encoding_data);
+            Encoding::named(&st.strings.texstring_bytes(name))
         }
-        _ => return None,
-    };
-    Some(Decoder::Plain(encoding))
+        _ => None,
+    }
 }
 
 /// Buffers reused for decoding one line at a time.
@@ -247,15 +222,6 @@ fn is_line_end(c: i32) -> bool {
 
 fn line_too_long() -> Abort {
     Abort::Internal("unable to read an entire line (buffer too small)")
-}
-
-fn conversion_error(st: &mut EngineState, errcode: i32) {
-    begin_diagnostic(st);
-    print_nl(st, b'U');
-    print(st, "nicode conversion failed (ICU error code = ");
-    print_int(st, errcode);
-    print(st, ") discarding any remaining text");
-    end_diagnostic(st, true);
 }
 
 /// Normalizes the UTF-32 `units` into `buffer[first..]` (NFC for `norm` 1,
@@ -315,7 +281,7 @@ fn input_line_with(
     }
 
     let mut i;
-    if matches!(f.decoder, Decoder::Icu(_)) {
+    if let Encoding::Named(encoding) = f.encoding {
         scratch.bytes.resize(buf_size + 1, 0);
         let mut bytes_read = 0;
 
@@ -344,27 +310,18 @@ fn input_line_with(
             return Err(line_too_long());
         }
 
-        let Decoder::Icu(cnv) = &mut f.decoder else {
-            unreachable!("checked above");
-        };
-        let source = &scratch.bytes[..bytes_read];
+        let (text, _) = encoding.decode_without_bom_handling(&scratch.bytes[..bytes_read]);
         if norm == 1 || norm == 2 {
-            let (len, error_code) = cnv.decode(utf32_bytes_mut(&mut scratch.utf32), source);
-            if error_code != 0 {
-                conversion_error(st, error_code);
-                return Ok(false);
-            }
-            let units = &scratch.utf32[..(len / 4) as usize];
-            apply_normalization(st, &mut scratch.normalizers, units, norm)?;
+            let units: Vec<u32> = text.chars().map(u32::from).collect();
+            apply_normalization(st, &mut scratch.normalizers, &units, norm)?;
         } else {
-            let first = st.input.first.index();
-            let out = utf32_bytes_mut(&mut st.input.buffer.0[first..buf_size]);
-            let (len, error_code) = cnv.decode(out, source);
-            if error_code != 0 {
-                conversion_error(st, error_code);
-                return Ok(false);
+            for c in text.chars() {
+                if st.input.last.index() >= buf_size {
+                    return Err(line_too_long());
+                }
+                st.input.buffer[st.input.last] = c as i32;
+                st.input.last += 1;
             }
-            st.input.last = st.input.first + len / 4;
         }
     } else {
         i = get_uni_c(st, f);
@@ -437,15 +394,13 @@ fn input_line_with(
     Ok(true)
 }
 
-/// The next character of `f` in one of the encodings the engine decodes itself.
+/// The next character of `f`, or its next byte if whole lines are decoded.
 fn get_uni_c(st: &mut EngineState, f: &mut InputFile) -> i32 {
     if let Some(saved) = f.saved.take() {
         return saved;
     }
 
-    let Decoder::Plain(encoding) = f.decoder else {
-        unreachable!("ICU input is read as bytes");
-    };
+    let encoding = f.encoding;
     match encoding {
         Encoding::Utf8 => {
             let mut rval = f.getc();
@@ -504,7 +459,7 @@ fn get_uni_c(st: &mut EngineState, f: &mut InputFile) -> i32 {
             rval
         }
 
-        Encoding::Raw => f.getc(),
+        Encoding::Raw | Encoding::Named(_) => f.getc(),
     }
 }
 

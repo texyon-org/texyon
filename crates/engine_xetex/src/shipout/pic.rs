@@ -7,7 +7,7 @@ use libc::{c_char, c_double, c_int, c_uint};
 use crate::base::codes::code_enum;
 use crate::base::consts::INVALID_HANDLE;
 use crate::base::units::Scaled;
-use crate::ffi::teckit_icu::with_c_str;
+use crate::ffi::teckit::with_c_str;
 use crate::files::engine_io::{EngineIo, FileFormat};
 use crate::files::io::{last_found_name, scan_file_name};
 use crate::fonts::ext::{d2fix, fix2d};

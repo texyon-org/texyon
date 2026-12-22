@@ -8,9 +8,9 @@ use std::sync::Arc;
 
 use texyon_xetex_layout::{FloatPoint, GlyphBBox, LastRun, LayoutEngine};
 
+use super::bidi::visual_runs;
 use super::{FONT_FLAGS_COLORED, FONT_FLAGS_VERTICAL, d2fix, fix2d};
-use crate::base::units::{FontId, Scaled, StrNumber};
-use crate::ffi::teckit_icu::{Bidi, UBIDI_MIXED, UBIDI_RTL};
+use crate::base::units::{FontId, Scaled};
 use crate::fonts::{FontState, OTGR_FONT_FLAG, Side};
 use crate::memory::glyph_arena::{FixedPoint, GlyphBlob};
 use crate::memory::mem::MemState;
@@ -34,8 +34,8 @@ const MAX_CACHED_WORDS: usize = 8192;
 pub(crate) struct FontEngineHandle {
     engine: LayoutEngine<'static>,
     letter_space: Scaled,
-    /// By the paragraph direction and the text.
-    words: RefCell<HashMap<(u8, Vec<u16>), ShapedWord>>,
+    /// By whether text without letters reads right to left, and the text.
+    words: RefCell<HashMap<(bool, Vec<u16>), ShapedWord>>,
     glyph_bboxes: RefCell<HashMap<u16, GlyphBBox>>,
 }
 
@@ -67,7 +67,7 @@ impl FontEngineHandle {
 
     /// Shapes `text`, or finds it among the words shaped before.
     fn shape_word(&self, text: Vec<u16>) -> ShapedWord {
-        let key = (self.default_dir(), text);
+        let key = (self.default_rtl(), text);
         if let Some(word) = self.words.borrow().get(&key) {
             self.set_last_run(word.last_run);
             return word.clone();
@@ -83,34 +83,19 @@ impl FontEngineHandle {
         word
     }
 
-    fn shape(&self, text: &[u16], default_dir: u8) -> ShapedWord {
-        let bidi = Bidi::new(text, default_dir);
+    fn shape(&self, text: &[u16], default_rtl: bool) -> ShapedWord {
         let mut shaped = ShapedGlyphs::default();
-        let dir = bidi.direction();
-        let width = if dir == UBIDI_MIXED {
-            let n_runs = bidi.count_runs();
-            let mut total = 0;
-            for run in 0..n_runs {
-                total += layout_visual_run(&bidi, self, text, run);
+        let (mut x, mut y) = (0.0f64, 0.0f64);
+        for run in visual_runs(text, default_rtl) {
+            let n_glyphs = self.layout_chars(&text[run.range], run.rtl);
+            if n_glyphs > 0 {
+                let end = shaped.append_run(self, n_glyphs as i32, x, y);
+                x += f64::from(end.x);
+                y += f64::from(end.y);
             }
-            let (mut x, mut y) = (0.0f64, 0.0f64);
-            if total > 0 {
-                for run in 0..n_runs {
-                    let n_glyphs = layout_visual_run(&bidi, self, text, run);
-                    let end = shaped.append_run(self, n_glyphs, x, y);
-                    x += f64::from(end.x);
-                    y += f64::from(end.y);
-                }
-            }
-            x
-        } else {
-            let n_glyphs = self.layout_chars(text, dir == UBIDI_RTL) as i32;
-            let end = shaped.append_run(self, n_glyphs, 0.0, 0.0);
-            if n_glyphs > 0 { f64::from(end.x) } else { 0.0 }
-        };
-        let mut width = d2fix(width);
+        }
+        let mut width = d2fix(x);
         let stored_count = shaped.gids.len() as u16;
-        drop(bidi);
 
         let letter_space = self.letter_space;
         if letter_space != Scaled::ZERO {
@@ -202,12 +187,6 @@ impl ShapedGlyphs {
             .extend(advances.iter().map(|&a| d2fix(f64::from(a))));
         positions[n]
     }
-}
-
-fn layout_visual_run(bidi: &Bidi, engine: &FontEngineHandle, text: &[u16], run_index: i32) -> i32 {
-    let (logical_start, length, dir) = bidi.visual_run(run_index);
-    let run = &text[logical_start as usize..(logical_start + length) as usize];
-    engine.layout_chars(run, dir == UBIDI_RTL) as i32
 }
 
 impl MemState {
@@ -452,11 +431,6 @@ impl FontState {
         Ok(engine.font_char_range(first != 0) as i32)
     }
 
-    pub(crate) fn release_linebreak_state(&mut self) {
-        self.brk_iter = None;
-        self.brk_locale_str_num = StrNumber::NONE;
-    }
-
     pub fn make_font_def(&self, f: FontId) -> Result<Vec<u8>, Abort> {
         let engine = self.require_ot_engine(f, "bad native font flag in `make_font_def`")?;
         let (name, index) = (engine.font().filename(), engine.font().index());
@@ -615,7 +589,7 @@ mod tests {
             let b = fresh.shape_word(text);
             assert!(a.glyphs == b.glyphs && a.ink == b.ink, "{word}");
             assert_eq!(a.width, b.width, "{word}");
-            assert_eq!(kept.default_dir(), fresh.default_dir(), "after {word}");
+            assert_eq!(kept.default_rtl(), fresh.default_rtl(), "after {word}");
             assert_eq!(kept.using_opentype(), fresh.using_opentype());
             widths.push(a.width);
         }

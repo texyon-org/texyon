@@ -368,3 +368,23 @@ fn a_word_at_the_start_of_a_list_merges_its_interrupted_pieces() {
         ..\glue(\rightskip) 0.0",
     );
 }
+
+#[test]
+fn the_locale_decides_where_a_word_breaks() {
+    let pieces = |locale: &str, text: &str| -> Vec<String> {
+        let r = run(&format!(
+            r#"\font\lm="[lmroman12-regular.otf]" at 10pt \lm \XeTeXlinebreaklocale "{locale}"
+            \hsize200pt \setbox0\vbox{{\noindent {text}\par}}\showbox0"#
+        ));
+        r.boxes()[0]
+            .lines()
+            .filter_map(|line| line.strip_prefix("..\\lm "))
+            .map(str::to_owned)
+            .collect()
+    };
+    // A small kana may start a line in Japanese and Korean only.
+    assert_eq!(pieces("ja", "アップ"), ["ア", "ッ", "プ"]);
+    assert_eq!(pieces("zh", "アップ"), ["アッ", "プ"]);
+    assert_eq!(pieces("th", "ภาษาไทย"), ["ภาษา", "ไทย"]);
+    assert_eq!(pieces("", "アップ"), ["アップ"]);
+}

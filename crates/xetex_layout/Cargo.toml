@@ -23,7 +23,6 @@ texyon_bridge_core = { path = "../bridge_core", version = "0.0.0-dev.0" }
 texyon_bridge_freetype2 = { path = "../bridge_freetype2", version = "0.0.0-dev.0" }
 texyon_bridge_graphite2 = { path = "../bridge_graphite2", version = "0.0.0-dev.0" }
 texyon_bridge_harfbuzz = { path = "../bridge_harfbuzz", version = "0.0.0-dev.0" }
-texyon_bridge_icu = { path = "../bridge_icu", version = "0.0.0-dev.0" }
 texyon_io_base = { path = "../io_base", version = "0.0.0-dev.0" }
 libc = "0.2"
 enrede = { version = "0.2", features = ["alloc"] }

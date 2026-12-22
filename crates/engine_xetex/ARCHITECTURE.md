@@ -23,7 +23,7 @@ they share, and they reach it and each other through `super::`.
 - `shipout.rs` with `shipout/`: DVI/XDV output, SyncTeX, pictures.
 - `print.rs` with `print/`: printing, errors, diagnostics, `\show...`.
 - `files/`: the host (`EngineIo`), file I/O and names, the file-info primitives, formats.
-- `ffi/`: the C libraries (TECkit, ICU, the C clock).
+- `ffi/`: the C libraries (TECkit, the C clock).
 - `preview/`: the resident session, checkpoints, replay sources, the sync index.
 - `engine.rs` (init, run, teardown) and `state.rs` (`EngineState`, `ConfigState`).
 
@@ -158,7 +158,7 @@ see each other through `pub(super)`.
 - `build/linebreak.rs` (`line_break`, `try_break`, the active list) with
   `build/linebreak/post.rs` (`post_line_break`), `protrusion.rs` (margin kerns),
   `prehyph.rs` (finding words to hyphenate), `hyphenate.rs` (`hyphenate`,
-  `reconstitute`, native-word hyphens) and `locale.rs` (ICU line breaks).
+  `reconstitute`, native-word hyphens) and `locale.rs` (line breaks by language).
   `build/hyphenation.rs` holds patterns and exceptions. The packed trie is read
   with `trie_link`/`trie_char`/`trie_op` (`pattern_root(lang)` finds a
   language's patterns) and its ops as `HyphOp` records (`hyph_op(v)`).
@@ -249,10 +249,8 @@ Crate and C boundaries:
   `CoreBridgeState` (`EngineIo::bridge`). That crate has no C API. `fonts/ot_math.rs`
   reads the MATH table through `LayoutEngine::ot_math()`, bridge-harfbuzz's
   safe `ot::Math`.
-- `extern "C"` remains only for real C: `ffi/teckit_icu.rs` (TECkit converters, ICU
-  line breaking and bidi, with their disposal, plus the HarfBuzz tag and
-  `with_c_str` helpers), `files/io.rs` (ICU input converters), `shipout/pic.rs` and
-  `engine.rs` (pdf_io), `ffi/clock.rs` (Windows time calls). File names are
+- `extern "C"` remains only for real C: `ffi/teckit.rs` (TECkit converters, plus the HarfBuzz
+  tag and `with_c_str` helpers), `shipout/pic.rs` and `engine.rs` (pdf_io), `ffi/clock.rs` (Windows time calls). File names are
   Rust bytes (font and input paths, the synctex and
   source-special names) and become C strings only at those calls.
 - Raw pointers stay in those modules. Elsewhere `unsafe` is limited to
