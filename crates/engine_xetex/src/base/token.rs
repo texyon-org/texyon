@@ -148,6 +148,18 @@ impl Token {
     }
 
     #[inline(always)]
+    pub(crate) const fn is_tab_mark(self) -> bool {
+        self.0 >= Token::new(Cmd::TabMark, 0).0 && self.0 < Token::new(Cmd::CarRet, 0).0
+    }
+
+    /// Whether this is a `#` of a macro body.
+    #[inline(always)]
+    pub(crate) const fn is_out_param(self) -> bool {
+        self.0 >= Token::new(Cmd::OUT_PARAM, 0).0
+            && self.0 < Token::new(Cmd::OUT_PARAM, MAX_CHAR_VAL).0
+    }
+
+    #[inline(always)]
     pub(crate) const fn other_digit(self) -> Option<i32> {
         if self.0 >= Token::other(b'0').0 && self.0 <= Token::other(b'9').0 {
             Some(self.0 - Token::other(b'0').0)
@@ -283,6 +295,16 @@ impl TokCursor {
     #[inline(always)]
     pub(crate) fn is_end(self) -> bool {
         self.pos == self.end
+    }
+
+    /// The cursor `n` tokens on, which must not pass the end.
+    #[inline(always)]
+    pub(crate) fn skip(self, n: u32) -> TokCursor {
+        debug_assert!(n <= self.end - self.pos);
+        TokCursor {
+            pos: self.pos + n,
+            end: self.end,
+        }
     }
 
     pub(crate) fn parts(self) -> (u32, u32) {
@@ -589,6 +611,19 @@ impl TokenStore {
     #[inline(always)]
     pub(crate) fn peek<C: Cursor>(&self, c: C) -> Option<Token> {
         if c.is_end() { None } else { c.token(self) }
+    }
+
+    /// The tokens from `c` to its end.
+    #[inline(always)]
+    pub(crate) fn rest(&self, c: TokCursor) -> &[Token] {
+        let (tokens, tag) = if c.pos & ARG_TAG == 0 {
+            (&self.tokens[..], 0)
+        } else {
+            (self.args.live(), ARG_TAG)
+        };
+        tokens
+            .get((c.pos & !tag) as usize..(c.end & !tag) as usize)
+            .unwrap_or_default()
     }
 
     /// A cursor reading the argument `arg`.

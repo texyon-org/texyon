@@ -262,12 +262,12 @@ impl Command {
     }
 
     #[inline]
-    pub(crate) const fn macro_body(self) -> Option<TokenList> {
+    pub(crate) const fn macro_body(&self) -> Option<TokenList> {
         match self {
             Command::Call(body)
             | Command::LongCall(body)
             | Command::OuterCall(body)
-            | Command::LongOuterCall(body) => Some(body),
+            | Command::LongOuterCall(body) => Some(*body),
             _ => None,
         }
     }
@@ -291,7 +291,7 @@ impl Command {
     }
 
     #[inline(always)]
-    pub(crate) fn char_code(self) -> Option<i32> {
+    pub(crate) fn char_code(&self) -> Option<i32> {
         match self {
             Command::Letter(c) | Command::OtherChar(c) | Command::CharGiven(c) => Some(c.raw()),
             _ => None,
@@ -301,7 +301,7 @@ impl Command {
     /// `cur_tok` for this command when no control sequence carries it, TeX's
     /// `cur_cmd * max_char_val + cur_chr`.
     #[inline(always)]
-    pub(crate) fn char_token(self) -> Token {
+    pub(crate) fn char_token(&self) -> Token {
         match self {
             Command::LeftBrace(c)
             | Command::RightBrace(c)
@@ -319,8 +319,10 @@ impl Command {
         }
     }
 
+    /// By reference, so only the tag is loaded. Loading a whole command that was just
+    /// stored in halves misses store forwarding, which costs more than the rest of `get_next`.
     #[inline(always)]
-    pub(crate) const fn cmd(self) -> Cmd {
+    pub(crate) const fn cmd(&self) -> Cmd {
         match self {
             Command::Relax(..) => Cmd::Relax,
             Command::LeftBrace(..) => Cmd::LeftBrace,

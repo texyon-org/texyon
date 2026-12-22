@@ -680,6 +680,7 @@ pub(crate) fn pass_text(st: &mut EngineState) -> Result<(), Abort> {
     let mut l: i32 = 0;
 
     loop {
+        skip_nested_text(st, &mut l);
         get_next(st)?;
         if st.scanner.cur.cmd() == Cmd::FiOrElse {
             if l == 0 {
@@ -698,6 +699,41 @@ pub(crate) fn pass_text(st: &mut EngineState) -> Result<(), Abort> {
     }
     Ok(())
 }
+
+/// Skips tokens ahead in the current token list for `pass_text`, up to the
+/// `\fi`, `\else` or `\or` that ends the text or a token that needs `get_next`.
+/// Counts the open conditionals in `level`.
+#[inline]
+fn skip_nested_text(st: &mut EngineState, level: &mut i32) {
+    if st.input.cur_input.state != TOKEN_LIST {
+        return;
+    }
+    let from = st.input.cur_input.token_loc();
+    let mut align_state = st.scanner.align_state;
+    let mut skipped = 0;
+    for &t in st.mem.tokens.rest(from) {
+        if let Some(cs) = t.cs() {
+            let meaning = st.eqtb.meaning(cs);
+            match meaning.cmd() {
+                Cmd::IfTest => *level += 1,
+                Cmd::FiOrElse if *level == 0 => break,
+                Cmd::FiOrElse if meaning == Command::FiOrElse(FiOrElseCode::Fi) => *level -= 1,
+                Cmd::TabMark | Cmd::CarRet if align_state == 0 => break,
+                cmd if cmd >= Cmd::OuterCall => break,
+                _ => {}
+            }
+        } else if t.is_brace() {
+            align_state += if t.is_left_brace() { 1 } else { -1 };
+        } else if t.is_out_param() || t.is_tab_mark() && align_state == 0 {
+            break;
+        }
+        skipped += 1;
+    }
+    st.input.cur_input.set_token_loc(from.skip(skipped));
+    st.scanner.align_state = align_state;
+    st.scanner.logical_clock = st.scanner.logical_clock.wrapping_add(u64::from(skipped));
+}
+
 pub(crate) fn get_token(st: &mut EngineState) -> Result<(), Abort> {
     st.eqtb.no_new_control_sequence = false;
     get_next(st)?;
