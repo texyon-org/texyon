@@ -97,11 +97,18 @@ struct NameCollection {
     style_names: Vec<CString>,
     full_names: Vec<CString>,
     ps_name: Option<CString>,
+    /// The face the names were read from, where the platform reads them from one.
+    face: Option<ft::Face>,
 }
 
 trait FontManagerBackend {
     fn get_platform_font_desc<'a>(&'a self, font: &'a PlatformFontRef) -> Cow<'a, CStr>;
-    fn get_op_size_rec_and_style_flags(&self, font: &mut FontInfo, io: &mut CoreBridgeState<'_>);
+    fn get_op_size_rec_and_style_flags(
+        &self,
+        font: &mut FontInfo,
+        face: Option<ft::Face>,
+        io: &mut CoreBridgeState<'_>,
+    );
     fn search_for_host_platform_fonts(
         &mut self,
         maps: &mut FontMaps,
@@ -111,10 +118,17 @@ trait FontManagerBackend {
     fn read_names(&self, font: PlatformFontRef) -> NameCollection;
 }
 
-fn base_get_op_size_rec_and_style_flags(font: &mut FontInfo, io: &mut CoreBridgeState<'_>) {
-    let xfont = match Font::new(font.font_ref.clone(), 10.0, io) {
-        Ok(xfont) => xfont,
-        Err(_) => return,
+fn base_get_op_size_rec_and_style_flags(
+    font: &mut FontInfo,
+    face: Option<ft::Face>,
+    io: &mut CoreBridgeState<'_>,
+) {
+    let xfont = match face {
+        Some(face) => Font::from_face(face, 10.0),
+        None => Font::new(font.font_ref.clone(), 10.0, io).ok(),
+    };
+    let Some(xfont) = xfont else {
+        return;
     };
 
     let size_rec = FontManager::get_op_size(&xfont);
@@ -248,7 +262,7 @@ impl FontMaps {
         &mut self,
         backend: &dyn FontManagerBackend,
         pfont: PlatformFontRef,
-        names: &NameCollection,
+        names: &mut NameCollection,
         io: &mut CoreBridgeState<'_>,
     ) {
         if self.platform_ref_to_font.contains_key(&pfont) {
@@ -278,7 +292,7 @@ impl FontMaps {
         };
 
         let mut font = FontInfo::new(pfont.clone(), ps_name.to_owned(), family_name, style_name);
-        backend.get_op_size_rec_and_style_flags(&mut font, io);
+        backend.get_op_size_rec_and_style_flags(&mut font, names.face.take(), io);
         self.fonts.push(font);
         let font_pos = self.fonts.len() - 1;
         let font = &mut self.fonts[font_pos];

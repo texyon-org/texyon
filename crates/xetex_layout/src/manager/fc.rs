@@ -70,8 +70,8 @@ impl FcBackend {
             while let Ok(str) = pat.as_ref().get::<fc::pat::Family>(i) {
                 for name in names {
                     if **name == *str {
-                        let names = self.read_names(pat.clone());
-                        maps.add_to_maps(self, pat, &names, io);
+                        let mut names = self.read_names(pat.clone());
+                        maps.add_to_maps(self, pat, &mut names, io);
                         continue 'outer;
                     }
                 }
@@ -91,8 +91,13 @@ impl FontManagerBackend for FcBackend {
         }
     }
 
-    fn get_op_size_rec_and_style_flags(&self, font: &mut FontInfo, io: &mut CoreBridgeState<'_>) {
-        base_get_op_size_rec_and_style_flags(font, io);
+    fn get_op_size_rec_and_style_flags(
+        &self,
+        font: &mut FontInfo,
+        face: Option<ft::Face>,
+        io: &mut CoreBridgeState<'_>,
+    ) {
+        base_get_op_size_rec_and_style_flags(font, face, io);
 
         if font.weight == 0 && font.width == 0 {
             let pat = &font.font_ref;
@@ -139,16 +144,16 @@ impl FontManagerBackend for FcBackend {
                 }
 
                 if self.cached_all {
-                    let names = self.read_names(pat.clone());
-                    maps.add_to_maps(self, pat.clone(), &names, io);
+                    let mut names = self.read_names(pat.clone());
+                    maps.add_to_maps(self, pat.clone(), &mut names, io);
                     continue;
                 }
 
                 let mut i = 0;
                 while let Ok(str) = pat.as_ref().get::<fc::pat::FullName>(i) {
                     if name == str {
-                        let names = self.read_names(pat.clone());
-                        maps.add_to_maps(self, pat.clone(), &names, io);
+                        let mut names = self.read_names(pat.clone());
+                        maps.add_to_maps(self, pat.clone(), &mut names, io);
                         self.cache_family_members(maps, &names.family_names, io);
                         found = true;
                         continue 'outer;
@@ -159,8 +164,8 @@ impl FontManagerBackend for FcBackend {
                 let mut i = 0;
                 while let Ok(str) = pat.as_ref().get::<fc::pat::Family>(i) {
                     if name == str || (hyph != 0 && fam_name == str.to_bytes()) {
-                        let names = self.read_names(pat.clone());
-                        maps.add_to_maps(self, pat.clone(), &names, io);
+                        let mut names = self.read_names(pat.clone());
+                        maps.add_to_maps(self, pat.clone(), &mut names, io);
                         self.cache_family_members(maps, &names.family_names, io);
                         found = true;
                         continue 'outer;
@@ -172,8 +177,8 @@ impl FontManagerBackend for FcBackend {
                         full.extend(style.to_bytes());
 
                         if name.to_bytes() == full {
-                            let names = self.read_names(pat.clone());
-                            maps.add_to_maps(self, pat.clone(), &names, io);
+                            let mut names = self.read_names(pat.clone());
+                            maps.add_to_maps(self, pat.clone(), &mut names, io);
                             self.cache_family_members(maps, &names.family_names, io);
                             found = true;
                             continue 'outer;
@@ -310,6 +315,7 @@ impl FontManagerBackend for FcBackend {
             }
         }
 
+        names.face = Some(face);
         names
     }
 }

@@ -197,6 +197,16 @@ impl Font {
         Font::new_path_index(Some(path), index, fix_to_d(point_size) as f32, io).ok()
     }
 
+    /// The font behind an open `face`, for its metadata.
+    pub(crate) fn from_face(face: ft::Face, point_size: f32) -> Option<Font> {
+        if !face.is_scalable() {
+            return None;
+        }
+        let mut out = Font::empty(point_size);
+        out.set_face(face);
+        Some(out)
+    }
+
     #[cfg(not(target_os = "macos"))]
     pub(crate) fn new(
         font: PlatformFontRef,
@@ -239,13 +249,8 @@ impl Font {
         Ok(out)
     }
 
-    fn new_path_index(
-        path: Option<&str>,
-        index: usize,
-        point_size: f32,
-        io: &mut CoreBridgeState<'_>,
-    ) -> Result<Font, ()> {
-        let mut out = Font {
+    fn empty(point_size: f32) -> Font {
+        Font {
             units_per_em: 0,
             point_size,
             ascent: 0.0,
@@ -254,13 +259,22 @@ impl Font {
             x_height: 0.0,
             italic_angle: 0.0,
             vertical: false,
-            filename: CString::new("").unwrap(),
+            filename: CString::default(),
             found_name: Vec::new(),
             index: 0,
             ft_face: None,
             hb_font: None,
             kind: FontKind::FtFont,
-        };
+        }
+    }
+
+    fn new_path_index(
+        path: Option<&str>,
+        index: usize,
+        point_size: f32,
+        io: &mut CoreBridgeState<'_>,
+    ) -> Result<Font, ()> {
+        let mut out = Font::empty(point_size);
         if let Some(path) = path {
             out.initialize_ft(path, index, io)?;
         }
@@ -287,16 +301,12 @@ impl Font {
 
         io.input_close(handle);
 
-        self.ft_face = match ft::Face::new_memory(backing_data, index) {
-            Ok(face) => Some(Arc::new(Mutex::new(face))),
-            Err(_) => return Err(()),
-        };
-
-        if !self.ft_face().is_scalable() {
+        let mut face = ft::Face::new_memory(backing_data, index).map_err(|_| ())?;
+        if !face.is_scalable() {
             return Err(());
         }
 
-        if index == 0 && !self.ft_face().is_sfnt() {
+        if index == 0 && !face.is_sfnt() {
             let afm = Path::new(pathname)
                 .file_name()
                 .map(Path::new)
@@ -309,13 +319,20 @@ impl Font {
                 io.input_read(afm_handle, &mut backing_data2)
                     .expect("failed to read AFM file");
 
-                self.ft_face().attach_stream_mem(backing_data2).unwrap();
+                face.attach_stream_mem(backing_data2).unwrap();
                 io.input_close(afm_handle);
             }
         }
 
         self.filename = CString::from_str(pathname).unwrap();
         self.index = index as u32;
+        self.set_face(face);
+        Ok(())
+    }
+
+    /// Takes the metrics and the shaping font from `face`.
+    fn set_face(&mut self, face: ft::Face) {
+        self.ft_face = Some(Arc::new(Mutex::new(face)));
         let upe = { self.ft_face().units_per_em() };
         self.units_per_em = upe;
         let a = f32::from(self.ft_face().ascender());
@@ -373,8 +390,6 @@ impl Font {
         hb_font.as_mut().set_ppem(0, 0);
 
         self.hb_font = Some(hb_font);
-
-        Ok(())
     }
 
     #[cfg(target_os = "macos")]

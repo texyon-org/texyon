@@ -6,6 +6,7 @@ use crate::manager::{
 use std::borrow::Cow;
 use std::ffi::{CStr, CString};
 use texyon_bridge_core::CoreBridgeState;
+use texyon_bridge_freetype2 as ft;
 use texyon_mac_core::{
     CFArray, CFDictionary, CFSet, CFString, CFUrl, CTFont, CTFontDescriptor, CoreType,
     FontAttribute, FontNameKey,
@@ -55,8 +56,8 @@ impl MacBackend {
     ) {
         for i in 0..members.len() {
             let font = members.get(i);
-            let names = self.read_names(font.clone());
-            maps.add_to_maps(self, font, &names, io)
+            let mut names = self.read_names(font.clone());
+            maps.add_to_maps(self, font, &mut names, io)
         }
     }
 
@@ -110,8 +111,13 @@ impl FontManagerBackend for MacBackend {
         path
     }
 
-    fn get_op_size_rec_and_style_flags(&self, font: &mut FontInfo, io: &mut CoreBridgeState<'_>) {
-        base_get_op_size_rec_and_style_flags(font, io);
+    fn get_op_size_rec_and_style_flags(
+        &self,
+        font: &mut FontInfo,
+        face: Option<ft::Face>,
+        io: &mut CoreBridgeState<'_>,
+    ) {
+        base_get_op_size_rec_and_style_flags(font, face, io);
     }
 
     fn search_for_host_platform_fonts(
