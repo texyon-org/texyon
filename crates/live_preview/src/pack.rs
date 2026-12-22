@@ -218,10 +218,10 @@ impl Bundle for PackedBundle {
         Ok(self.pack.bundle_digest)
     }
 
-    fn all_files(&self) -> Vec<String> {
-        match &self.bundle {
+    fn all_files(&mut self) -> Result<Vec<String>> {
+        match &mut self.bundle {
             Some(bundle) => bundle.all_files(),
-            None => self.pack.files.keys().cloned().collect(),
+            None => Ok(self.pack.files.keys().cloned().collect()),
         }
     }
 }
@@ -296,8 +296,8 @@ mod tests {
             Ok(self.digest)
         }
 
-        fn all_files(&self) -> Vec<String> {
-            self.files.keys().cloned().collect()
+        fn all_files(&mut self) -> Result<Vec<String>> {
+            Ok(self.files.keys().cloned().collect())
         }
     }
 

@@ -111,8 +111,12 @@ pub fn build(
             .with_context(|| format!("could not run {}", texyon.display()))?;
     }
 
-    let format = only_entry(&cache.join("formats"), "a format dump")?;
-    let bundle_files = only_entry(&cache.join("bundles/data"), "cached bundle files")?;
+    let format = only_entry(&cache.join("formats"), "a format dump", Path::is_file)?;
+    let bundle_files = only_entry(
+        &cache.join("bundles/data"),
+        "cached bundle files",
+        Path::is_dir,
+    )?;
     let manifest = write(out, &format, &bundle_files)?;
     if archive == Archive::Write {
         write_archive(out, &manifest)?;
@@ -120,11 +124,11 @@ pub fn build(
     Ok(())
 }
 
-fn only_entry(dir: &Path, what: &str) -> Result<PathBuf> {
+fn only_entry(dir: &Path, what: &str, is_wanted: fn(&Path) -> bool) -> Result<PathBuf> {
     let entries = fs::read_dir(dir)
         .with_context(|| format!("no {what} in {}", dir.display()))?
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| path.extension().is_none_or(|ext| ext != "index"))
+        .filter(|path| is_wanted(path))
         .collect::<Vec<_>>();
     match entries.as_slice() {
         [one] => Ok(one.clone()),

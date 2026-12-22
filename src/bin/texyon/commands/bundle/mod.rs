@@ -100,8 +100,8 @@ impl BundleSearchCommand {
     }
 
     fn execute(self, config: PersistentConfig, status: &mut dyn StatusBackend) -> Result<i32> {
-        let bundle = get_a_bundle(config, self.only_cached, status)?;
-        let files = bundle.all_files();
+        let mut bundle = get_a_bundle(config, self.only_cached, status)?;
+        let files = bundle.all_files()?;
 
         // Is there a better way to do this?
         let filter: Box<dyn Fn(&str) -> bool> = if let Some(t) = self.term {

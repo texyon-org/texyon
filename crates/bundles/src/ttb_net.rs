@@ -9,7 +9,7 @@
 //! Instead, wrap it in a [`crate::BundleCache`] for filesystem-backed caching.
 
 use crate::{
-    Bundle, CachableBundle, FileIndex, FileInfo, NET_RETRY_ATTEMPTS, NET_RETRY_SLEEP_MS,
+    Bundle, CachableBundle, FileIndex, NET_RETRY_ATTEMPTS, NET_RETRY_SLEEP_MS,
     ttb::{TTBFileIndex, TTBFileInfo, TTBv1Header},
 };
 use flate2::read::GzDecoder;
@@ -117,8 +117,9 @@ impl IoProvider for TTBNetBundle<TTBFileIndex> {
 }
 
 impl Bundle for TTBNetBundle<TTBFileIndex> {
-    fn all_files(&self) -> Vec<String> {
-        self.index.iter().map(|x| x.path().to_owned()).collect()
+    fn all_files(&mut self) -> Result<Vec<String>> {
+        self.ensure_index()?;
+        Ok(self.index.paths())
     }
 
     fn get_digest(&mut self) -> Result<texyon_io_base::digest::DigestData> {

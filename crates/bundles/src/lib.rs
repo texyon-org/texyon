@@ -20,6 +20,7 @@ use texyon_errors::{Result, prelude::bail};
 use texyon_io_base::{InputHandle, IoProvider, OpenResult, digest::DigestData};
 use texyon_status_base::StatusBackend;
 
+mod buckets;
 pub mod cache;
 pub mod dir;
 pub mod itar;
@@ -61,8 +62,8 @@ where
     /// The FileInfo this index handles
     type InfoType: FileInfo;
 
-    /// Iterate over all [`FileInfo`]s in this index
-    fn iter(&'this self) -> Box<dyn Iterator<Item = &'this Self::InfoType> + 'this>;
+    /// The path of every file in this index
+    fn paths(&self) -> Vec<String>;
 
     /// Get the number of [`FileInfo`]s in this index
     fn len(&self) -> usize;
@@ -82,10 +83,32 @@ where
     /// Fill this index from a file
     fn initialize(&mut self, reader: &mut dyn Read) -> Result<()>;
 
+    /// Splits this index by file name: hands `put` a part that every bucket starts
+    /// with, then each file's text with its name. A name's files and the shared
+    /// part make an index that finds the name as this one does.
+    ///
+    /// Returns false if this kind of index can't be split.
+    fn split(&self, _put: &mut dyn FnMut(Split<'_>)) -> bool {
+        false
+    }
+
     /// Search for a file in this index, obeying search order.
     ///
     /// Returns a `Some(FileInfo)` if a file was found, and `None` otherwise.
-    fn search(&'this mut self, name: &str) -> Option<Self::InfoType>;
+    fn search(&self, name: &str) -> Option<Self::InfoType>;
+}
+
+/// The last component of a path.
+fn file_name(path: &str) -> &str {
+    path.rsplit_once('/').map_or(path, |(_, name)| name)
+}
+
+/// A piece of a [`FileIndex`]'s text.
+pub enum Split<'a> {
+    /// What every bucket starts with.
+    Shared(&'a str),
+    /// The text for one file, under its name.
+    File(&'a str, &'a str),
 }
 
 /// A trait for bundles of Tectonic support files.
@@ -106,7 +129,7 @@ pub trait Bundle: IoProvider {
 
     /// Iterate over all file paths in this bundle.
     /// This is used for the `bundle search` command
-    fn all_files(&self) -> Vec<String>;
+    fn all_files(&mut self) -> Result<Vec<String>>;
 }
 
 impl<B: Bundle + ?Sized> Bundle for Box<B> {
@@ -114,7 +137,7 @@ impl<B: Bundle + ?Sized> Bundle for Box<B> {
         (**self).get_digest()
     }
 
-    fn all_files(&self) -> Vec<String> {
+    fn all_files(&mut self) -> Result<Vec<String>> {
         (**self).all_files()
     }
 }

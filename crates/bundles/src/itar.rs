@@ -55,8 +55,8 @@ pub struct ItarFileIndex {
 impl<'this> FileIndex<'this> for ItarFileIndex {
     type InfoType = ItarFileInfo;
 
-    fn iter(&'this self) -> Box<dyn Iterator<Item = &'this ItarFileInfo> + 'this> {
-        Box::new(self.content.values())
+    fn paths(&self) -> Vec<String> {
+        self.content.keys().cloned().collect()
     }
 
     fn len(&self) -> usize {
@@ -90,7 +90,7 @@ impl<'this> FileIndex<'this> for ItarFileIndex {
     }
 
     /// Find a file in this index
-    fn search(&'this mut self, name: &str) -> Option<ItarFileInfo> {
+    fn search(&self, name: &str) -> Option<ItarFileInfo> {
         self.content.get(name).cloned()
     }
 }
@@ -166,8 +166,9 @@ impl IoProvider for ItarBundle {
 }
 
 impl Bundle for ItarBundle {
-    fn all_files(&self) -> Vec<String> {
-        self.index.iter().map(|x| x.path().to_owned()).collect()
+    fn all_files(&mut self) -> Result<Vec<String>> {
+        self.ensure_index()?;
+        Ok(self.index.paths())
     }
 
     fn get_digest(&mut self) -> Result<texyon_io_base::digest::DigestData> {

@@ -6,7 +6,7 @@
 //! The main type offered by this module is the [`Ttbv1NetBundle`] struct.
 
 use crate::{
-    Bundle, FileIndex, FileInfo,
+    Bundle, FileIndex,
     ttb::{TTBFileIndex, TTBFileInfo, TTBv1Header},
 };
 use flate2::read::GzDecoder;
@@ -119,8 +119,11 @@ impl IoProvider for TTBFsBundle<TTBFileIndex> {
 }
 
 impl Bundle for TTBFsBundle<TTBFileIndex> {
-    fn all_files(&self) -> Vec<String> {
-        self.index.iter().map(|x| x.path().to_owned()).collect()
+    fn all_files(&mut self) -> Result<Vec<String>> {
+        if self.index.is_empty() {
+            self.fill_index()?;
+        }
+        Ok(self.index.paths())
     }
 
     fn get_digest(&mut self) -> Result<DigestData> {

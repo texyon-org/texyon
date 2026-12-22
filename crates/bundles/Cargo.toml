@@ -20,6 +20,7 @@ edition = "2024"
 
 [dependencies]
 flate2 = { version = "^1.0.19", default-features = false, features = ["zlib"] }
+hashbrown = { version = "0.15", default-features = false }
 texyon_errors = { path = "../errors", version = "0.0.0-dev.0" }
 texyon_geturl = { path = "../geturl", version = "0.0.0-dev.0", default-features = false }
 texyon_io_base = { path = "../io_base", version = "0.0.0-dev.0" }

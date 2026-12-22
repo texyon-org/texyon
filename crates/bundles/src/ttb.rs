@@ -4,11 +4,14 @@
 //! Common tools for the ttbv1 format, used in both
 //! network and filesystem bundles.
 
-use crate::{FileIndex, FileInfo};
+use crate::{FileIndex, FileInfo, Split, file_name};
+use hashbrown::HashTable;
 use std::{
     collections::HashMap,
     convert::{TryFrom, TryInto},
-    io::{BufRead, BufReader, Read},
+    hash::{BuildHasher, RandomState},
+    io::Read,
+    ops::Range,
     str::FromStr,
 };
 use texyon_errors::prelude::*;
@@ -70,219 +73,302 @@ impl FileInfo for TTBFileInfo {
     }
 }
 
+impl TTBFileInfo {
+    /// Reads a `FILELIST` line: start, compressed length, length, hash and path.
+    fn parse(line: &str) -> Result<TTBFileInfo> {
+        let mut bits = line.splitn(5, ' ');
+        let (Some(start), Some(gzip_len), Some(real_len), Some(hash), Some(path)) = (
+            bits.next(),
+            bits.next(),
+            bits.next(),
+            bits.next(),
+            bits.next(),
+        ) else {
+            // TODO: preserve the warning info or something!
+            bail!("malformed FILELIST line");
+        };
+
+        // Basic path validation, which also catches "/../".
+        // TODO: more robust checks
+        if path.starts_with('/') || path.contains("./") || path.contains("//") {
+            bail!("bad bundle file path `{path}`");
+        }
+
+        Ok(TTBFileInfo {
+            start: start.parse()?,
+            gzip_len: gzip_len.parse()?,
+            real_len: real_len.parse()?,
+            path: path.to_owned(),
+            name: file_name(path).to_owned(),
+            hash: (hash != "nohash").then(|| hash.to_owned()),
+        })
+    }
+}
+
+/// The path a `FILELIST` line ends in.
+fn line_path(line: &str) -> &str {
+    line.splitn(5, ' ').nth(4).unwrap_or_default()
+}
+
+/// The name of the file a `FILELIST` line describes. Only a path holds slashes,
+/// so most lines need no splitting.
+fn line_name(line: &str) -> &str {
+    line.rsplit_once('/')
+        .map_or_else(|| line_path(line), |(_, name)| name)
+}
+
+/// The index of a bundle. It has a line per file, over a hundred thousand, of
+/// which a run opens a few hundred, so lines stay text until a search finds them.
 #[derive(Default, Debug)]
 pub struct TTBFileIndex {
-    // Vector of fileinfos.
-    // This MUST be sorted by path for search() to work properly!
-    pub content: Vec<TTBFileInfo>,
+    text: String,
+    /// Where each `FILELIST` line lies in `text`.
+    lines: Vec<Range<usize>>,
+    /// The first line with each file name, as an index into `lines`.
+    by_name: HashTable<usize>,
+    hasher: RandomState,
 
     search_orders: HashMap<String, Vec<String>>,
     default_search_order: String,
-
-    // Remember previous searches so we don't have to iterate over content again.
-    search_cache: HashMap<String, Option<TTBFileInfo>>,
 }
 
 impl TTBFileIndex {
-    fn read_filelist_line(&mut self, line: String) -> Result<()> {
-        let mut bits = line.split_whitespace();
+    fn line(&self, i: usize) -> Option<&str> {
+        self.lines.get(i).map(|range| &self.text[range.clone()])
+    }
 
-        if let (Some(start), Some(gzip_len), Some(real_len), Some(hash)) =
-            (bits.next(), bits.next(), bits.next(), bits.next())
-        {
-            let path = bits.collect::<Vec<&str>>().join(" ");
-            let (_, name) = path.rsplit_once('/').unwrap_or(("", &path));
-
-            // Basic path validation.
-            // TODO: more robust checks
-            if path.starts_with('/')
-                || path.contains("./") // Also catches "/../"
-                || path.contains("//")
-            {
-                bail!("bad bundle file path `{path}`");
-            }
-
-            self.content.push(TTBFileInfo {
-                start: start.parse::<u64>()?,
-                gzip_len: gzip_len.parse::<u32>()?,
-                real_len: real_len.parse::<u32>()?,
-                path: path.to_owned(),
-                name: name.to_owned(),
-                hash: match hash {
-                    "nohash" => None,
-                    _ => Some(hash.to_owned()),
-                },
-            });
-        } else {
-            // TODO: preserve the warning info or something!
-            bail!("malformed FILELIST line");
+    fn index_names(&mut self) {
+        let Self {
+            text,
+            lines,
+            by_name,
+            hasher,
+            ..
+        } = self;
+        let name = |i: usize| line_name(&text[lines[i].clone()]);
+        by_name.reserve(lines.len(), |&i| hasher.hash_one(name(i)));
+        for i in 0..lines.len() {
+            by_name
+                .entry(
+                    hasher.hash_one(name(i)),
+                    |&other| name(other) == name(i),
+                    |&other| hasher.hash_one(name(other)),
+                )
+                .or_insert(i);
         }
-
-        Ok(())
     }
 
-    fn read_search_line(&mut self, name: String, line: String) -> Result<()> {
-        let stat = self.search_orders.entry(name).or_default();
-        stat.push(line);
-        Ok(())
+    /// The well-formed lines from line `first` on that name the same file.
+    fn run(&self, first: usize) -> impl Iterator<Item = &str> {
+        let name = self.line(first).map(line_name);
+        (first..)
+            .map_while(|i| self.line(i))
+            .take_while(move |line| Some(line_name(line)) == name)
+            .filter(|line| TTBFileInfo::parse(line).is_ok())
     }
 
-    fn read_defaultsearch_line(&mut self, line: String) -> Result<()> {
-        self.default_search_order = line;
-        Ok(())
+    /// The files called `name`, from the first run of them in the index.
+    fn named(&self, name: &str) -> Vec<TTBFileInfo> {
+        self.by_name
+            .find(self.hasher.hash_one(name), |&i| {
+                self.line(i).is_some_and(|line| line_name(line) == name)
+            })
+            .into_iter()
+            .flat_map(|&first| self.run(first))
+            .filter_map(|line| TTBFileInfo::parse(line).ok())
+            .collect()
     }
 }
 
 impl<'this> FileIndex<'this> for TTBFileIndex {
     type InfoType = TTBFileInfo;
 
-    fn iter(&'this self) -> Box<dyn Iterator<Item = &'this TTBFileInfo> + 'this> {
-        Box::new(self.content.iter())
+    fn paths(&self) -> Vec<String> {
+        self.lines
+            .iter()
+            .map(|range| line_path(&self.text[range.clone()]).to_owned())
+            .collect()
     }
 
     fn len(&self) -> usize {
-        self.content.len()
+        self.lines.len()
     }
 
     fn initialize(&mut self, reader: &mut dyn Read) -> Result<()> {
-        self.content.clear();
-        self.search_orders.clear();
-        self.search_cache.clear();
-        self.default_search_order.clear();
+        *self = Self::default();
+        reader.read_to_string(&mut self.text)?;
 
-        let mut mode: String = String::new();
-        for line in BufReader::new(reader).lines() {
-            let line = line?;
+        let mut mode = "";
+        let mut start = 0;
+        for line in self.text.split_inclusive('\n') {
+            let line_start = start;
+            start += line.len();
+            let line = line.trim_end_matches(['\n', '\r']);
 
-            if line.starts_with('[') {
-                mode = line[1..line.len() - 1].to_owned();
+            if let Some(section) = line.strip_prefix('[') {
+                mode = section.strip_suffix(']').unwrap_or(section);
                 continue;
             }
 
-            if mode.is_empty() {
-                continue;
-            }
-
-            let (cmd, arg) = mode.rsplit_once(':').unwrap_or((&mode[..], ""));
-
+            let (cmd, arg) = mode.split_once(':').unwrap_or((mode, ""));
             match cmd {
-                "DEFAULTSEARCH" => self.read_defaultsearch_line(line)?,
-                "FILELIST" => self.read_filelist_line(line)?,
-                "SEARCH" => self.read_search_line(arg.to_owned(), line)?,
-                _ => continue,
+                "DEFAULTSEARCH" => self.default_search_order = line.to_owned(),
+                "FILELIST" => self.lines.push(line_start..line_start + line.len()),
+                "SEARCH" => self
+                    .search_orders
+                    .entry(arg.to_owned())
+                    .or_default()
+                    .push(line.to_owned()),
+                _ => {}
             }
         }
 
+        // A cut-off download ends in half a line.
+        if let Some(last) = self.lines.last() {
+            TTBFileInfo::parse(&self.text[last.clone()])?;
+        }
+        self.index_names();
         Ok(())
     }
 
-    fn search(&'this mut self, name: &str) -> Option<TTBFileInfo> {
-        match self.search_cache.get(name) {
-            None => {}
-            Some(r) => return r.clone(),
+    fn split(&self, put: &mut dyn FnMut(Split<'_>)) -> bool {
+        let (Some(first), Some(last)) = (self.lines.first(), self.lines.last()) else {
+            return false;
+        };
+        // Sections after the file list would be missing from the buckets.
+        if !self.text[last.end..].trim().is_empty() {
+            return false;
         }
+        put(Split::Shared(&self.text[..first.start]));
+        for &i in &self.by_name {
+            for line in self.run(i) {
+                put(Split::File(line_name(line), line));
+                put(Split::File(line_name(line), "\n"));
+            }
+        }
+        true
+    }
 
-        let search = self.search_orders.get(&self.default_search_order).unwrap();
-
+    fn search(&self, name: &str) -> Option<TTBFileInfo> {
         // Edge case: absolute paths
         if name.starts_with('/') {
             return None;
         }
 
-        // Get last element of path, since
-        // some packages reference a path to a file.
-        // `fithesis4` is one example.
-        let relative_parent: bool;
-
-        let n = match name.rsplit_once('/') {
-            Some(n) => {
-                relative_parent = true;
-                n.1
-            }
-            None => {
-                relative_parent = false;
-                name
-            }
-        };
-
-        // If we don't have this path in the index, this file doesn't exist.
-        // The code below will clone these strings iff it has to.
-        let mut infos: Vec<&TTBFileInfo> = Vec::new();
-        for i in self.iter() {
-            if i.name() == n {
-                infos.push(i);
-            } else if !infos.is_empty() {
-                // infos is sorted, so we can stop searching now.
-                break;
-            }
+        // Some packages reference a path to a file. `fithesis4` is one example.
+        let mut infos = self.named(file_name(name));
+        if name.contains('/') {
+            infos.retain(|info| info.path.ends_with(name));
+            // TODO: warning when more than one matches. This shouldn't happen.
+            return infos.pop().filter(|_| infos.is_empty());
         }
 
-        if relative_parent {
-            // TODO: REWORK
-            let mut matching: Option<&TTBFileInfo> = None;
-            for info in &infos {
-                if info.path().ends_with(&name) {
-                    match matching {
-                        Some(_) => return None, // TODO: warning. This shouldn't happen.
-                        None => matching = Some(info),
-                    }
-                }
-            }
-            let matching = Some(matching?.clone());
-            self.search_cache.insert(name.to_owned(), matching.clone());
-            matching
-        } else {
-            // Even if paths.len() is 1, we don't return here.
-            // We need to make sure this file matches a search path:
-            // if it's in a directory we don't search, we shouldn't find it!
+        // Even one match must lie in a directory we search.
+        let search = self.search_orders.get(&self.default_search_order)?;
+        search.iter().find_map(|rule| {
+            // Search patterns start with slashes, but paths do not.
+            let rule = rule.strip_prefix('/').unwrap_or(rule);
+            infos
+                .iter()
+                .filter(|info| match rule.strip_suffix("//") {
+                    Some(tree) => info
+                        .path
+                        .strip_prefix(tree)
+                        .is_some_and(|rest| rest.starts_with('/')),
+                    None => info.path.strip_suffix(name) == Some(rule),
+                })
+                // Of files with the same priority, pick the first of an
+                // "alphabetic DFS" search order.
+                .min_by(|a, b| a.path.cmp(&b.path))
+                .cloned()
+        })
+    }
+}
 
-            let mut picked: Vec<&TTBFileInfo> = Vec::new();
-            for rule in search {
-                // Remove leading slash from rule
-                // (search patterns start with slashes, but paths do not)
-                let rule = &rule[1..];
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-                for info in &infos {
-                    if rule.ends_with("//") {
-                        // Match start of patent path
-                        // (cutting off the last slash)
-                        if info.path().starts_with(&rule[0..rule.len() - 1]) {
-                            picked.push(info);
-                        }
-                    } else {
-                        // Match full parent path
-                        if &info.path()[0..info.path().len() - name.len()] == rule {
-                            picked.push(info);
-                        }
-                    }
-                }
-                if !picked.is_empty() {
-                    break;
-                }
-            }
+    fn index(files: &str) -> TTBFileIndex {
+        let text = format!(
+            "[DEFAULTSEARCH]\nMAIN\n[SEARCH:MAIN]\n/\n/tex/latex//\n/tex//\n/fonts/\n[FILELIST]\n{files}"
+        );
+        let mut index = TTBFileIndex::default();
+        index.initialize(&mut text.as_bytes()).expect("an index");
+        index
+    }
 
-            let r = {
-                if picked.is_empty() {
-                    // No file in our search dirs had this name.
-                    None
-                } else if picked.len() == 1 {
-                    // We found exactly one file with this name.
-                    //
-                    // This chain of functions is essentially picked[0],
-                    // but takes ownership of the string without requiring
-                    // a .clone().
-                    Some(picked[0].clone())
-                } else {
-                    // We found multiple files with this name, all of which
-                    // have the same priority. Pick alphabetically to emulate
-                    // an "alphabetic DFS" search order.
-                    picked.sort_by(|a, b| a.path().cmp(b.path()));
-                    Some(picked[0].clone())
-                }
-            };
+    fn found(index: &TTBFileIndex, name: &str) -> Option<String> {
+        index.search(name).map(|info| info.path)
+    }
 
-            self.search_cache.insert(name.to_owned(), r.clone());
-            r
-        }
+    #[test]
+    fn a_line_gives_every_field() {
+        let index = index("7 8 9 nohash top file.tex\n10 20 30 abc tex/latex/a b/c.sty\n");
+        let info = index.search("c.sty").expect("c.sty");
+        assert_eq!((info.start, info.gzip_len, info.real_len), (10, 20, 30));
+        assert_eq!(
+            (info.path.as_str(), info.name.as_str()),
+            ("tex/latex/a b/c.sty", "c.sty")
+        );
+        assert_eq!(info.hash.as_deref(), Some("abc"));
+        let top = index.search("top file.tex").expect("top file.tex");
+        assert_eq!((top.start, top.hash), (7, None));
+        assert_eq!(index.paths(), ["top file.tex", "tex/latex/a b/c.sty"]);
+    }
+
+    #[test]
+    fn the_earliest_rule_wins_and_then_the_first_path() {
+        let index = index(concat!(
+            "0 1 1 nohash tex/generic/x.sty\n",
+            "0 1 1 nohash tex/latex/b/x.sty\n",
+            "0 1 1 nohash tex/latex/a/x.sty\n",
+        ));
+        assert_eq!(found(&index, "x.sty").as_deref(), Some("tex/latex/a/x.sty"));
+    }
+
+    #[test]
+    fn only_searched_folders_count_and_one_slash_means_no_subfolders() {
+        let index = index(concat!(
+            "0 1 1 nohash doc/a.tex\n",
+            "0 1 1 nohash fonts/b.tfm\n",
+            "0 1 1 nohash fonts/sub/c.tfm\n",
+            "0 1 1 nohash tex/latexmore/d.sty\n",
+        ));
+        assert_eq!(found(&index, "a.tex"), None);
+        assert_eq!(found(&index, "b.tfm").as_deref(), Some("fonts/b.tfm"));
+        assert_eq!(found(&index, "c.tfm"), None);
+        assert_eq!(
+            found(&index, "d.sty").as_deref(),
+            Some("tex/latexmore/d.sty")
+        );
+    }
+
+    #[test]
+    fn a_name_with_a_folder_matches_one_path_anywhere() {
+        let index = index(concat!(
+            "0 1 1 nohash doc/one/a.tex\n",
+            "0 1 1 nohash doc/two/a.tex\n",
+        ));
+        assert_eq!(found(&index, "one/a.tex").as_deref(), Some("doc/one/a.tex"));
+        assert_eq!(found(&index, "/doc/one/a.tex"), None);
+        assert_eq!(found(&index, "three/a.tex"), None);
+    }
+
+    #[test]
+    fn a_path_that_leaves_the_bundle_is_never_found() {
+        let index = index("0 1 1 nohash tex/latex/../../e.sty\n0 1 1 nohash tex/ok.sty\n");
+        assert_eq!(found(&index, "e.sty"), None);
+        assert_eq!(found(&index, "ok.sty").as_deref(), Some("tex/ok.sty"));
+    }
+
+    #[test]
+    fn a_cut_off_index_is_refused() {
+        let text = "[FILELIST]\n0 1 1 nohash a.tex\n0 1 1";
+        assert!(
+            TTBFileIndex::default()
+                .initialize(&mut text.as_bytes())
+                .is_err()
+        );
     }
 }

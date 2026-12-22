@@ -2207,6 +2207,7 @@ name = "texyon_bundles"
 version = "0.0.0-dev.0"
 dependencies = [
  "flate2",
+ "hashbrown 0.15.4",
  "tempfile",
  "texyon_errors",
  "texyon_geturl",

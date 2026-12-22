@@ -38,7 +38,7 @@ impl Bundle for AssetBundle {
         Ok(DigestData::zeros())
     }
 
-    fn all_files(&self) -> Vec<String> {
+    fn all_files(&mut self) -> Result<Vec<String>> {
         self.0.all_files()
     }
 }

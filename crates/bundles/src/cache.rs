@@ -7,7 +7,7 @@
 //! support files. To make a cachable bundle, wrap any [`CachableBundle`] with a
 //! [`BundleCache`].
 
-use crate::{Bundle, CachableBundle, FileIndex, FileInfo};
+use crate::{Bundle, CachableBundle, FileIndex, FileInfo, buckets::Buckets};
 use std::{
     fs::{self, File},
     io::{self, BufReader, Read, Write},
@@ -97,6 +97,9 @@ pub struct BundleCache<'this, T> {
 
     /// Whether the backend was confirmed to still serve `bundle_hash` in this process.
     remote_checked: bool,
+
+    /// The saved buckets, while the bundle's index holds one of them instead of every file.
+    buckets: Option<Buckets>,
 }
 
 impl<'this, T: FileIndex<'this>> BundleCache<'this, T> {
@@ -156,6 +159,7 @@ impl<'this, T: FileIndex<'this>> BundleCache<'this, T> {
             bundle_hash,
             hash_file,
             remote_checked,
+            buckets: None,
         };
 
         // Right now, files are stored in
@@ -216,7 +220,30 @@ impl<'this, T: FileIndex<'this>> BundleCache<'this, T> {
         Ok(())
     }
 
-    fn ensure_index(&mut self) -> Result<()> {
+    /// Fills the bundle's index with at least the files a search for `name` can find.
+    fn ensure_index_for(&mut self, name: &str) -> Result<()> {
+        let path = self
+            .cache_root
+            .join(format!("data/{}.buckets", self.bundle_hash));
+        if self.buckets.is_none() && !self.bundle.index().is_initialized() {
+            self.buckets = Buckets::open(&path);
+        }
+        if let Some(buckets) = &mut self.buckets {
+            let index = buckets
+                .index_for(name)
+                .with_context(|| format!("while reading {path:?} in cache"))?;
+            return self.bundle.initialize_index(&mut index.as_slice());
+        }
+        if !self.bundle.index().is_initialized() {
+            self.ensure_whole_index()?;
+            // The next run is only slower without them, as in a read-only cache.
+            let _ = Buckets::save(self.bundle.index(), &path);
+        }
+        Ok(())
+    }
+
+    fn ensure_whole_index(&mut self) -> Result<()> {
+        let is_whole = self.buckets.take().is_none() && self.bundle.index().is_initialized();
         let target = self
             .cache_root
             .join(format!("data/{}.index", self.bundle_hash));
@@ -229,7 +256,7 @@ impl<'this, T: FileIndex<'this>> BundleCache<'this, T> {
         // before this function is called, but we can't do that. Unlike ttb,
         // itar bundles cannot retrieve the bundle hash without loading the index.
         if target.exists() {
-            if self.bundle.index().is_initialized() {
+            if is_whole {
                 return Ok(());
             }
 
@@ -264,7 +291,7 @@ impl<'this, T: FileIndex<'this>> BundleCache<'this, T> {
                 format!("while renaming index {tmp_target:?} to {target:?} in cache")
             })?;
 
-            if self.bundle.index().is_initialized() {
+            if is_whole {
                 return Ok(());
             }
 
@@ -283,7 +310,7 @@ impl<'this, T: FileIndex<'this>> BundleCache<'this, T> {
     /// if this file is already in our cache and can be retrieved
     /// without touching the backing bundle.
     fn get_fileinfo(&mut self, name: &str) -> OpenResult<(bool, T::InfoType)> {
-        if let Err(e) = self.ensure_index() {
+        if let Err(e) = self.ensure_index_for(name) {
             return OpenResult::Err(e);
         };
 
@@ -378,7 +405,8 @@ impl<'this, T: FileIndex<'this>> Bundle for BundleCache<'this, T> {
         Ok(self.bundle_hash)
     }
 
-    fn all_files(&self) -> Vec<String> {
+    fn all_files(&mut self) -> Result<Vec<String>> {
+        self.ensure_whole_index()?;
         self.bundle.all_files()
     }
 }
@@ -407,8 +435,8 @@ mod tests {
             Ok(self.digest)
         }
 
-        fn all_files(&self) -> Vec<String> {
-            Vec::new()
+        fn all_files(&mut self) -> Result<Vec<String>> {
+            Ok(self.index.paths())
         }
     }
 
@@ -525,5 +553,40 @@ mod tests {
         assert_eq!(cache.get_digest().expect("digest"), other_digest());
         assert_eq!(read(&mut cache, "b.tex").expect("read"), "b.tex");
         assert_eq!(calls.get(), 1);
+    }
+
+    fn buckets_path(root: &Path) -> PathBuf {
+        root.join(format!("data/{}.buckets", DigestData::of_nothing()))
+    }
+
+    #[test]
+    fn a_later_run_searches_one_bucket_but_lists_every_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut cache, _) = open(dir.path(), DigestData::of_nothing());
+        read(&mut cache, "a.tex").expect("read");
+
+        let (mut cache, _) = open(dir.path(), DigestData::of_nothing());
+        assert_eq!(read(&mut cache, "b.tex").expect("read"), "b.tex");
+        assert_eq!(cache.bundle.index().paths(), ["b.tex"]);
+        assert!(read(&mut cache, "missing.tex").is_err());
+        assert_eq!(
+            cache.all_files().expect("files"),
+            ["a.tex", "b.tex", "c.tex"]
+        );
+        assert_eq!(read(&mut cache, "c.tex").expect("read"), "c.tex");
+    }
+
+    #[test]
+    fn damaged_buckets_are_made_again() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut cache, _) = open(dir.path(), DigestData::of_nothing());
+        read(&mut cache, "a.tex").expect("read");
+        let path = buckets_path(dir.path());
+        let good = fs::read(&path).expect("buckets");
+
+        fs::write(&path, &good[..good.len() - 1]).expect("cut off");
+        let (mut cache, _) = open(dir.path(), DigestData::of_nothing());
+        assert_eq!(read(&mut cache, "a.tex").expect("read"), "a.tex");
+        assert_eq!(fs::read(&path).expect("buckets"), good);
     }
 }
