@@ -186,7 +186,14 @@ impl InputHandle {
     /// the somewhat-unusual case that a file is read then written, but
     /// only part of the file is read, not the entire thing. This seems
     /// to happen with biblatex XML state files.
+    ///
+    /// Without a digest to report there is nothing to read, which matters: TeX
+    /// probes and measures many files it never reads.
     pub fn scan_remainder(&mut self) -> Result<()> {
+        if !self.has_digest() {
+            return Ok(());
+        }
+
         const BUFSIZE: usize = 1024;
         let mut buf: [u8; BUFSIZE] = [0; BUFSIZE];
 
@@ -212,6 +219,11 @@ impl InputHandle {
         Ok(())
     }
 
+    /// Whether the digest is of the whole content read so far, and matters to the driver.
+    fn has_digest(&self) -> bool {
+        self.ever_read && !self.did_unhandled_seek && !self.read_only
+    }
+
     /// Consumes the object and returns the SHA256 sum of the content that was
     /// read. No digest is returned if there was ever a seek on the input
     /// stream, since in that case the results will not be reliable. We also
@@ -219,11 +231,8 @@ impl InputHandle {
     /// TeX access pattern: files are opened, immediately closed, and then
     /// opened again. Finally, no digest is returned if the file is marked read-only.
     pub fn into_name_digest(self) -> (String, Option<DigestData>) {
-        if self.did_unhandled_seek || !self.ever_read || self.read_only {
-            (self.name, None)
-        } else {
-            (self.name, Some(DigestData::from(self.digest)))
-        }
+        let digest = self.has_digest().then(|| DigestData::from(self.digest));
+        (self.name, digest)
     }
 
     /// Various piece of TeX want to use the libc `ungetc()` function a lot.
