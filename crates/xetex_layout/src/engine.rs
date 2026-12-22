@@ -3,8 +3,8 @@
 use crate::font::Font;
 use crate::manager::{Engine, FontManager};
 use crate::{FloatPoint, GlyphBBox, OTTag};
-use std::cell::RefCell;
-use std::ffi::{CStr, CString};
+use std::cell::{Cell, RefCell};
+use std::ffi::CString;
 use std::marker::PhantomData;
 use std::ops::Deref;
 use std::ptr;
@@ -54,6 +54,21 @@ pub struct EngineOptions<'a> {
     pub embolden: f32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shaper {
+    OpenType,
+    Graphite,
+    Other,
+}
+
+/// What the text shaped last decides about an engine: its default direction and
+/// its shaper.
+#[derive(Clone, Copy)]
+pub struct LastRun {
+    script: hb::Script,
+    shaper: Option<Shaper>,
+}
+
 /// Base layout engine. Combines all the information needed to shape a font for TeX.
 pub struct LayoutEngine<'a> {
     font: FontSlot<'a>,
@@ -64,8 +79,7 @@ pub struct LayoutEngine<'a> {
     _shaper_names: Vec<CString>,
     /// The requested shapers as HarfBuzz takes them, null-terminated.
     shaper_list: Vec<*const libc::c_char>,
-    /// The shaper that ran last.
-    shaper: RefCell<Option<CString>>,
+    last_run: Cell<LastRun>,
     rgb_value: u32,
     extend: f32,
     slant: f32,
@@ -140,7 +154,10 @@ impl<'a> LayoutEngine<'a> {
             features: options.features.into_boxed_slice(),
             _shaper_names: shaper_names,
             shaper_list,
-            shaper: RefCell::new(None),
+            last_run: Cell::new(LastRun {
+                script: hb::Script::INVALID,
+                shaper: None,
+            }),
             rgb_value: options.rgb_value,
             extend: options.extend,
             slant: options.slant,
@@ -195,7 +212,7 @@ impl<'a> LayoutEngine<'a> {
         pub const UBIDI_DEFAULT_LTR: u8 = 0xFE;
         pub const UBIDI_DEFAULT_RTL: u8 = 0xFF;
 
-        let script = self.hb_buffer.borrow().as_ref().get_script();
+        let script = self.last_run.get().script;
         if script.get_horizontal_direction() == hb::Direction::Rtl {
             UBIDI_DEFAULT_RTL
         } else {
@@ -205,18 +222,22 @@ impl<'a> LayoutEngine<'a> {
 
     /// Check whether we're using the graphite shaper
     pub fn using_graphite(&self) -> bool {
-        self.shaper
-            .borrow()
-            .as_ref()
-            .is_some_and(|s| s.to_bytes() == b"graphite2")
+        self.last_run.get().shaper == Some(Shaper::Graphite)
     }
 
     /// Check whether we're using the OpenType shaper
     pub fn using_opentype(&self) -> bool {
-        self.shaper
-            .borrow()
-            .as_ref()
-            .is_some_and(|s| s.to_bytes() == b"ot")
+        self.last_run.get().shaper == Some(Shaper::OpenType)
+    }
+
+    /// What the text shaped last decided.
+    pub fn last_run(&self) -> LastRun {
+        self.last_run.get()
+    }
+
+    /// Continues as if the text that gave `run` was shaped last.
+    pub fn set_last_run(&self, run: LastRun) {
+        self.last_run.set(run);
     }
 
     /// The font's ascent and descent.
@@ -318,9 +339,7 @@ impl<'a> LayoutEngine<'a> {
             .as_mut()
             .execute(hb_font, hb_buffer.as_mut(), &self.features);
 
-        let shaper = if res {
-            shape_plan.as_ref().get_shaper().map(CStr::to_owned)
-        } else {
+        if !res {
             // all selected shapers failed, retrying with default
             // we don't use _cached here as the cached plan will always fail.
             shape_plan = hb::ShapePlan::new(hb_face, &segment_props, &self.features, None);
@@ -331,9 +350,19 @@ impl<'a> LayoutEngine<'a> {
             if !res {
                 panic!("all shapers failed");
             }
-            shape_plan.as_ref().get_shaper().map(CStr::to_owned)
-        };
-        *self.shaper.borrow_mut() = shaper;
+        }
+        let shaper = shape_plan
+            .as_ref()
+            .get_shaper()
+            .map(|name| match name.to_bytes() {
+                b"ot" => Shaper::OpenType,
+                b"graphite2" => Shaper::Graphite,
+                _ => Shaper::Other,
+            });
+        self.last_run.set(LastRun {
+            script: hb_buffer.as_ref().get_script(),
+            shaper,
+        });
 
         hb_buffer.as_ref().len()
     }

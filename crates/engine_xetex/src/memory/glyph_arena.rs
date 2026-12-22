@@ -42,8 +42,8 @@ impl GlyphBlobArena {
         self.slots.iter().map(|slot| slot.as_deref())
     }
 
-    pub fn insert(&mut self, blob: GlyphBlob) -> i32 {
-        self.adopt(Arc::new(blob))
+    pub fn insert(&mut self, blob: impl Into<Arc<GlyphBlob>>) -> i32 {
+        self.adopt(blob.into())
     }
 
     pub fn clone_handle(&mut self, handle: i32) -> i32 {

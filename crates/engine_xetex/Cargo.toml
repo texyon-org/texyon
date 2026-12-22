@@ -20,7 +20,7 @@ edition = "2024"
 links = "texyon_engine_xetex"
 
 [dependencies]
-bytemuck = { version = "1.23", features = ["derive"] }
+bytemuck = { version = "1.23", features = ["derive", "extern_crate_alloc"] }
 hashbrown = { version = "0.15", default-features = false }
 libc = "^0.2"
 texyon_bridge_core = { path = "../bridge_core", version = "0.0.0-dev.0" }

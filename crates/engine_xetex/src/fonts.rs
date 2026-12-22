@@ -11,6 +11,7 @@ use crate::base::units::{FontId, Scaled, StrNumber};
 use crate::ffi::teckit_icu::{FontMappingHandle, LinebreakHandle};
 use crate::files::engine_io::FileFormat;
 use crate::files::io::{FileName, ScannedName, open_input_file};
+pub(crate) use crate::fonts::ext::native::FontEngineHandle;
 use crate::fonts::ext::{
     NativeFontMetrics, aat_get_font_metrics, apply_tfm_font_mapping, find_native_font,
     load_mapping_file, loaded_font_design_size, ot_get_font_metrics, split_tfm_font_mapping,
@@ -69,7 +70,6 @@ pub(crate) const X_HEIGHT_CODE: i32 = 5;
 pub(crate) const QUAD_CODE: i32 = 6;
 pub(crate) const EXTRA_SPACE_CODE: i32 = 7;
 
-use std::cell::RefCell;
 use std::ops::{Index, IndexMut};
 use std::sync::Arc;
 
@@ -672,8 +672,6 @@ fn load_native_font(st: &mut EngineState, font: FontSpec, name: &[u8]) -> Result
     Ok(font_ptr)
 }
 
-pub(crate) type FontEngineHandle = texyon_xetex_layout::LayoutEngine<'static>;
-
 pub(crate) struct FontState {
     pub loaded_font_mapping: Option<Arc<FontMappingHandle>>,
     pub loaded_font_flags: i8,
@@ -711,8 +709,6 @@ pub(crate) struct FontState {
     pub params: JournaledVec<Scaled>,
     pub param_span: PerFont<ParamSpan>,
     pub cp_codes: ProtrusionCodes,
-    /// Glyph bounds in TeX points, valid for the fonts through `font_ptr`.
-    pub glyph_bboxes: RefCell<BTreeMap<(FontId, u16), texyon_xetex_layout::GlyphBBox>>,
 }
 
 impl Default for FontState {
@@ -751,7 +747,6 @@ impl Default for FontState {
             params: JournaledVec::default(),
             param_span: PerFont::default(),
             cp_codes: ProtrusionCodes::default(),
-            glyph_bboxes: RefCell::default(),
         }
     }
 }

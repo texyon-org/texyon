@@ -1,13 +1,17 @@
 //! Shaping and measuring native word and glyph nodes.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ops::Deref;
 use std::rc::Rc;
+use std::sync::Arc;
 
-use texyon_xetex_layout::{FloatPoint, GlyphBBox};
+use texyon_xetex_layout::{FloatPoint, GlyphBBox, LastRun, LayoutEngine};
 
 use super::{FONT_FLAGS_COLORED, FONT_FLAGS_VERTICAL, d2fix, fix2d};
 use crate::base::units::{FontId, Scaled, StrNumber};
 use crate::ffi::teckit_icu::{Bidi, UBIDI_MIXED, UBIDI_RTL};
-use crate::fonts::{FontEngineHandle, FontState, OTGR_FONT_FLAG, Side};
+use crate::fonts::{FontState, OTGR_FONT_FLAG, Side};
 use crate::memory::glyph_arena::{FixedPoint, GlyphBlob};
 use crate::memory::mem::MemState;
 use crate::memory::node::{GlyphNode, NativeWordNode, NodePtr};
@@ -18,6 +22,155 @@ const XDV_FLAG_COLORED: u16 = 0x0200;
 const XDV_FLAG_EXTEND: u16 = 0x1000;
 const XDV_FLAG_SLANT: u16 = 0x2000;
 const XDV_FLAG_EMBOLDEN: u16 = 0x4000;
+
+/// The longest text whose shaping is kept, in UTF-16 units. Words are shorter,
+/// and a justified line is shaped once.
+const MAX_CACHED_TEXT: usize = 64;
+
+/// How many shaped texts a font keeps before it starts over.
+const MAX_CACHED_WORDS: usize = 8192;
+
+/// A native font's layout engine, with what it already measured.
+pub(crate) struct FontEngineHandle {
+    engine: LayoutEngine<'static>,
+    letter_space: Scaled,
+    /// By the paragraph direction and the text.
+    words: RefCell<HashMap<(u8, Vec<u16>), ShapedWord>>,
+    glyph_bboxes: RefCell<HashMap<u16, GlyphBBox>>,
+}
+
+impl Deref for FontEngineHandle {
+    type Target = LayoutEngine<'static>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.engine
+    }
+}
+
+impl FontEngineHandle {
+    pub(crate) fn new(engine: LayoutEngine<'static>, letter_space: Scaled) -> Self {
+        FontEngineHandle {
+            engine,
+            letter_space,
+            words: RefCell::default(),
+            glyph_bboxes: RefCell::default(),
+        }
+    }
+
+    fn glyph_bbox(&self, gid: u16) -> GlyphBBox {
+        *self
+            .glyph_bboxes
+            .borrow_mut()
+            .entry(gid)
+            .or_insert_with(|| self.engine.glyph_bounds(u32::from(gid)))
+    }
+
+    /// Shapes `text`, or finds it among the words shaped before.
+    fn shape_word(&self, text: Vec<u16>) -> ShapedWord {
+        let key = (self.default_dir(), text);
+        if let Some(word) = self.words.borrow().get(&key) {
+            self.set_last_run(word.last_run);
+            return word.clone();
+        }
+        let word = self.shape(&key.1, key.0);
+        if key.1.len() <= MAX_CACHED_TEXT {
+            let mut words = self.words.borrow_mut();
+            if words.len() == MAX_CACHED_WORDS {
+                words.clear();
+            }
+            words.insert(key, word.clone());
+        }
+        word
+    }
+
+    fn shape(&self, text: &[u16], default_dir: u8) -> ShapedWord {
+        let bidi = Bidi::new(text, default_dir);
+        let mut shaped = ShapedGlyphs::default();
+        let dir = bidi.direction();
+        let width = if dir == UBIDI_MIXED {
+            let n_runs = bidi.count_runs();
+            let mut total = 0;
+            for run in 0..n_runs {
+                total += layout_visual_run(&bidi, self, text, run);
+            }
+            let (mut x, mut y) = (0.0f64, 0.0f64);
+            if total > 0 {
+                for run in 0..n_runs {
+                    let n_glyphs = layout_visual_run(&bidi, self, text, run);
+                    let end = shaped.append_run(self, n_glyphs, x, y);
+                    x += f64::from(end.x);
+                    y += f64::from(end.y);
+                }
+            }
+            x
+        } else {
+            let n_glyphs = self.layout_chars(text, dir == UBIDI_RTL) as i32;
+            let end = shaped.append_run(self, n_glyphs, 0.0, 0.0);
+            if n_glyphs > 0 { f64::from(end.x) } else { 0.0 }
+        };
+        let mut width = d2fix(width);
+        let stored_count = shaped.gids.len() as u16;
+        drop(bidi);
+
+        let letter_space = self.letter_space;
+        if letter_space != Scaled::ZERO {
+            let mut ls_delta = Scaled::ZERO;
+            for (loc, &advance) in shaped.locations.iter_mut().zip(&shaped.advances) {
+                if advance == Scaled::ZERO && ls_delta != Scaled::ZERO {
+                    ls_delta -= letter_space;
+                }
+                loc.x += ls_delta;
+                ls_delta += letter_space;
+            }
+            if ls_delta != Scaled::ZERO {
+                ls_delta -= letter_space;
+                width += ls_delta;
+            }
+        }
+
+        let glyph_count = usize::from(stored_count);
+        shaped.locations.truncate(glyph_count);
+        shaped.gids.truncate(glyph_count);
+        let glyphs = GlyphBlob {
+            locations: shaped.locations,
+            gids: shaped.gids,
+        };
+        ShapedWord {
+            ink: (glyph_count > 0).then(|| self.ink_extent(&glyphs)),
+            glyphs: Arc::new(glyphs),
+            width,
+            last_run: self.last_run(),
+        }
+    }
+
+    fn ink_extent(&self, glyphs: &GlyphBlob) -> (Scaled, Scaled) {
+        let mut y_min = 65536.0f32;
+        let mut y_max = -65536.0f32;
+        for (loc, &gid) in glyphs.locations.iter().zip(&glyphs.gids) {
+            let y = fix2d(-loc.y) as f32;
+            let bbox = self.glyph_bbox(gid);
+            let ht = bbox.y_max;
+            let dp = -bbox.y_min;
+            if y + ht > y_max {
+                y_max = y + ht;
+            }
+            if y - dp < y_min {
+                y_min = y - dp;
+            }
+        }
+        (d2fix(f64::from(y_max)), -d2fix(f64::from(y_min)))
+    }
+}
+
+/// The glyphs of a text in one font, and their extent.
+#[derive(Clone)]
+struct ShapedWord {
+    glyphs: Arc<GlyphBlob>,
+    width: Scaled,
+    /// The height and depth of the glyphs, if there are any.
+    ink: Option<(Scaled, Scaled)>,
+    last_run: LastRun,
+}
 
 #[derive(Default)]
 struct ShapedGlyphs {
@@ -55,17 +208,6 @@ fn layout_visual_run(bidi: &Bidi, engine: &FontEngineHandle, text: &[u16], run_i
     let (logical_start, length, dir) = bidi.visual_run(run_index);
     let run = &text[logical_start as usize..(logical_start + length) as usize];
     engine.layout_chars(run, dir == UBIDI_RTL) as i32
-}
-
-impl FontState {
-    /// The bounds of glyph `gid` of font `f`, measured once per font slot.
-    fn glyph_bbox(&self, engine: &FontEngineHandle, f: FontId, gid: u16) -> GlyphBBox {
-        *self
-            .glyph_bboxes
-            .borrow_mut()
-            .entry((f, gid))
-            .or_insert_with(|| engine.glyph_bounds(u32::from(gid)))
-    }
 }
 
 impl MemState {
@@ -139,88 +281,25 @@ impl FontState {
         let f = mem[w].font;
         let engine = self.require_ot_engine(f, "bad native font flag in `measure_native_node`")?;
 
-        let bidi = Bidi::new(&text, engine.default_dir());
-        let mut shaped = ShapedGlyphs::default();
-        let dir = bidi.direction();
-        let width = if dir == UBIDI_MIXED {
-            let n_runs = bidi.count_runs();
-            let mut total = 0;
-            for run in 0..n_runs {
-                total += layout_visual_run(&bidi, engine, &text, run);
-            }
-            let (mut x, mut y) = (0.0f64, 0.0f64);
-            if total > 0 {
-                for run in 0..n_runs {
-                    let n_glyphs = layout_visual_run(&bidi, engine, &text, run);
-                    let end = shaped.append_run(engine, n_glyphs, x, y);
-                    x += f64::from(end.x);
-                    y += f64::from(end.y);
-                }
-            }
-            x
-        } else {
-            let n_glyphs = engine.layout_chars(&text, dir == UBIDI_RTL) as i32;
-            let end = shaped.append_run(engine, n_glyphs, 0.0, 0.0);
-            if n_glyphs > 0 { f64::from(end.x) } else { 0.0 }
-        };
-        let mut width = d2fix(width);
-        let stored_count = shaped.gids.len() as u16;
-        drop(bidi);
-
-        let letter_space = self.font_letter_space[f];
-        if letter_space != Scaled::ZERO {
-            let mut ls_delta = Scaled::ZERO;
-            for (loc, &advance) in shaped.locations.iter_mut().zip(&shaped.advances) {
-                if advance == Scaled::ZERO && ls_delta != Scaled::ZERO {
-                    ls_delta -= letter_space;
-                }
-                loc.x += ls_delta;
-                ls_delta += letter_space;
-            }
-            if ls_delta != Scaled::ZERO {
-                ls_delta -= letter_space;
-                width += ls_delta;
-            }
-        }
-
-        let glyph_count = usize::from(stored_count);
-        let (height, depth) = if !use_glyph_metrics || glyph_count == 0 {
-            (self.native_height(f), self.native_depth(f))
-        } else {
-            let mut y_min = 65536.0f32;
-            let mut y_max = -65536.0f32;
-            for (loc, &gid) in shaped.locations[..glyph_count].iter().zip(&shaped.gids) {
-                let y = fix2d(-loc.y) as f32;
-                let bbox = self.glyph_bbox(engine, f, gid);
-                let ht = bbox.y_max;
-                let dp = -bbox.y_min;
-                if y + ht > y_max {
-                    y_max = y + ht;
-                }
-                if y - dp < y_min {
-                    y_min = y - dp;
-                }
-            }
-            (d2fix(f64::from(y_max)), -d2fix(f64::from(y_min)))
-        };
+        let word = engine.shape_word(text);
+        let (height, depth) = word
+            .ink
+            .filter(|_| use_glyph_metrics)
+            .unwrap_or_else(|| (self.native_height(f), self.native_depth(f)));
 
         let old_handle = mem[w].glyph_info;
         if old_handle != 0 {
             mem.glyph_blobs.release(old_handle);
         }
+        let glyph_count = word.glyphs.gids.len() as u16;
         let handle = if glyph_count == 0 {
             0
         } else {
-            shaped.locations.truncate(glyph_count);
-            shaped.gids.truncate(glyph_count);
-            mem.glyph_blobs.insert(GlyphBlob {
-                locations: shaped.locations,
-                gids: shaped.gids,
-            })
+            mem.glyph_blobs.insert(word.glyphs)
         };
         let node = &mut mem[w];
-        node.width = width;
-        node.glyph_count = stored_count;
+        node.width = word.width;
+        node.glyph_count = glyph_count;
         node.height = height;
         node.depth = depth;
         node.glyph_info = handle;
@@ -476,5 +555,71 @@ impl FontState {
 
         mem[w].width = saved_width;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+    use std::path::Path;
+
+    use texyon_bridge_core::{BridgeHost, CoreBridgeState, Held, MinimalDriver, SecuritySettings};
+    use texyon_io_base::filesystem::FilesystemIo;
+    use texyon_status_base::NoopStatusBackend;
+    use texyon_xetex_layout::{EngineOptions, Font};
+
+    use super::*;
+
+    fn latin_modern() -> FontEngineHandle {
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/assets");
+        let mut hooks =
+            MinimalDriver::new(FilesystemIo::new(&assets, false, false, HashSet::new()));
+        let mut status = NoopStatusBackend::default();
+        let mut io = CoreBridgeState::new(BridgeHost::new(
+            Held::Borrowed(&mut hooks),
+            Held::Borrowed(&mut status),
+            SecuritySettings::default(),
+        ));
+        let font = Font::from_file("lmroman12-regular.otf", 0, 10 << 16, &mut io).unwrap();
+        let options = EngineOptions {
+            script: 0,
+            language: None,
+            features: Vec::new(),
+            shapers: &[],
+            rgb_value: 0,
+            extend: 1.0,
+            slant: 0.0,
+            embolden: 0.0,
+        };
+        FontEngineHandle::new(LayoutEngine::new(font, options), Scaled::from_raw(1000))
+    }
+
+    #[test]
+    fn a_kept_word_leaves_what_shaping_it_would() {
+        let kept = latin_modern();
+        let fresh = latin_modern();
+        // The neutral text takes its direction from the word before it.
+        let words = [
+            "office",
+            "\u{5d0}\u{5d1}",
+            "office",
+            "(1",
+            "\u{5d0}\u{5d1}",
+            "(1",
+        ];
+        let mut widths = Vec::new();
+        for word in words {
+            let text: Vec<u16> = word.encode_utf16().collect();
+            let a = kept.shape_word(text.clone());
+            fresh.words.borrow_mut().clear();
+            let b = fresh.shape_word(text);
+            assert!(a.glyphs == b.glyphs && a.ink == b.ink, "{word}");
+            assert_eq!(a.width, b.width, "{word}");
+            assert_eq!(kept.default_dir(), fresh.default_dir(), "after {word}");
+            assert_eq!(kept.using_opentype(), fresh.using_opentype());
+            widths.push(a.width);
+        }
+        assert_eq!(widths[0], widths[2]);
+        assert!(kept.words.borrow().len() < words.len());
     }
 }

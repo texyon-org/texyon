@@ -606,7 +606,6 @@ impl FontBundle {
             params,
             param_span: _,
             cp_codes,
-            glyph_bboxes: _,
         } = src;
         let count = font_ptr.raw() + 1;
         Self {
@@ -661,10 +660,6 @@ impl FontBundle {
         dst.font_ptr = self.font_ptr;
         self.arrays.restore(dst);
         dst.cp_codes.clone_from(&self.cp_codes);
-        // Font slots past the restored `font_ptr` may be reloaded with other fonts.
-        dst.glyph_bboxes
-            .get_mut()
-            .retain(|&(f, _), _| f <= self.font_ptr);
     }
 
     fn allocated_bytes(&self) -> usize {
@@ -840,7 +835,6 @@ mod tests {
     use crate::fonts::{PerFont, Side};
     use crate::memory::glyph_arena::{FixedPoint, GlyphBlob};
     use crate::memory::mem::RESERVED_WORDS;
-    use crate::memory::mem_types::zeroed_vec;
     use crate::preview::journal::Journaled;
     use crate::scanning::input::{InputBuffer, InputSlot};
     use crate::tables::save::Saved;
@@ -926,7 +920,7 @@ mod tests {
     #[test]
     fn mem_restore_drops_grown_words_and_restores_free_lists() {
         let mut st = state();
-        st.mem.data = zeroed_vec(RESERVED_WORDS).into();
+        st.mem.data = bytemuck::zeroed_vec(RESERVED_WORDS).into();
         let kept = st.mem.get_node(3).unwrap();
         st.mem.free_node(kept, 3);
         let bundle = MemBundle::capture(&st.mem);
@@ -996,9 +990,7 @@ mod tests {
     }
 
     #[test]
-    fn font_restore_rolls_back_protrusion_codes_and_stale_glyph_bounds() {
-        use texyon_xetex_layout::GlyphBBox;
-
+    fn font_restore_rolls_back_protrusion_codes() {
         let mut fonts = FontState {
             font_layout_engine: PerFont::filled(4, None),
             font_mapping: PerFont::filled(4, None),
@@ -1015,18 +1007,10 @@ mod tests {
         fonts.font_ptr = f2;
         fonts.cp_codes.set(f1, Side::Left, 65, 70);
         fonts.cp_codes.set(f1, Side::Right, 65, 80);
-        let bbox = GlyphBBox {
-            y_max: 1.0,
-            ..GlyphBBox::default()
-        };
-        fonts.glyph_bboxes.get_mut().insert((f1, 3), bbox);
-        fonts.glyph_bboxes.get_mut().insert((f2, 3), bbox);
         checkpoint.restore(&mut fonts);
 
         assert_eq!(fonts.cp_codes.get(f1, Side::Left, 65), 50);
         assert_eq!(fonts.cp_codes.get(f1, Side::Right, 65), 0);
-        let cached: Vec<_> = fonts.glyph_bboxes.get_mut().keys().copied().collect();
-        assert_eq!(cached, [(f1, 3)]);
     }
 
     #[test]

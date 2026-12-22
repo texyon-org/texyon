@@ -13,7 +13,7 @@ pub mod font;
 pub mod manager;
 mod utils;
 
-pub use engine::{EngineOptions, GraphiteBreaks, LayoutEngine};
+pub use engine::{EngineOptions, GraphiteBreaks, LastRun, LayoutEngine};
 pub use font::Font;
 pub use manager::{Engine, FontManager};
 

@@ -24,7 +24,7 @@ use crate::print::{
 };
 use crate::state::EngineState;
 
-mod native;
+pub(super) mod native;
 
 const HB_TAG_NONE: u32 = 0;
 
@@ -495,18 +495,21 @@ fn load_ot_font(
         font.set_layout_dir_vertical(true);
     }
 
-    let engine = LayoutEngine::new(
-        font,
-        EngineOptions {
-            script,
-            language,
-            features,
-            shapers: &shapers,
-            rgb_value: opts.rgb_value,
-            extend: opts.extend,
-            slant: opts.slant,
-            embolden: opts.embolden,
-        },
+    let engine = FontEngineHandle::new(
+        LayoutEngine::new(
+            font,
+            EngineOptions {
+                script,
+                language,
+                features,
+                shapers: &shapers,
+                rgb_value: opts.rgb_value,
+                extend: opts.extend,
+                slant: opts.slant,
+                embolden: opts.embolden,
+            },
+        ),
+        st.fonts.loaded_font_letter_space,
     );
     st.fonts.native_font_type_flag = OTGR_FONT_FLAG;
     Ok(Some(engine))
