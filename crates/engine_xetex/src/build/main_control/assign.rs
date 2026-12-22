@@ -812,6 +812,16 @@ fn assign_toks(st: &mut EngineState, global: bool, cmd: Command) -> Result<(), A
     define_toks(st, global, target, def_ref)
 }
 
+fn define_math_code(st: &mut EngineState, global: bool, c: i32, code: i32) -> Result<(), Abort> {
+    let loc = MathLoc::of(c);
+    eqtb::define(st, global, loc, loc.change(code))
+}
+
+fn define_del_code(st: &mut EngineState, global: bool, c: i32, code: i32) -> Result<(), Abort> {
+    let loc = DelLoc::of(c);
+    eqtb::define(st, global, loc, loc.change(code))
+}
+
 fn xetex_def_code(st: &mut EngineState, global: bool, code: XetexCode) -> Result<(), Abort> {
     let c = scan_usv_num(st)?;
     match code {
@@ -824,17 +834,17 @@ fn xetex_def_code(st: &mut EngineState, global: bool, code: XetexCode) -> Result
         XetexCode::MathCodeNum => {
             scan_optional_equals(st)?;
             let v = scan_xetex_math_char_int(st)?;
-            eqtb::define(st, global, MathLoc::of(c), v)?;
+            define_math_code(st, global, c, v)?;
         }
         XetexCode::MathCode => {
             scan_optional_equals(st)?;
             let v = scan_umath_code(st)?;
-            eqtb::define(st, global, MathLoc::of(c), v)?;
+            define_math_code(st, global, c, v)?;
         }
         XetexCode::DelCodeNum => {
             scan_optional_equals(st)?;
             let v = scan_int(st)?;
-            eqtb::define(st, global, DelLoc::of(c), v)?;
+            define_del_code(st, global, c, v)?;
         }
         XetexCode::DelCode => {
             scan_optional_equals(st)?;
@@ -844,7 +854,7 @@ fn xetex_def_code(st: &mut EngineState, global: bool, code: XetexCode) -> Result
             n = n.wrapping_add(fam.wrapping_mul(0x20_0000));
             let d = scan_usv_num(st)?;
             n = n.wrapping_add(d);
-            eqtb::define(st, global, DelLoc::of(c), n)?;
+            define_del_code(st, global, c, n)?;
         }
     }
     Ok(())
@@ -889,9 +899,9 @@ fn def_code(st: &mut EngineState, global: bool, table: CodeTable) -> Result<(), 
             } else {
                 math_code_from_tex(v)
             };
-            eqtb::define(st, global, MathLoc::of(c), v)
+            define_math_code(st, global, c, v)
         }
-        CodeTable::Del => eqtb::define(st, global, DelLoc::of(c), v),
+        CodeTable::Del => define_del_code(st, global, c, v),
     }
 }
 

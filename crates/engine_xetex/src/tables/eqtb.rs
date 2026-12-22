@@ -6,14 +6,13 @@ mod table;
 
 use crate::base::cmd::Cmd;
 use crate::base::command::Command;
-use crate::base::consts::{LEVEL_ONE, LEVEL_ZERO, NULL_FONT, NUMBER_USVS};
+use crate::base::consts::{LEVEL_ONE, NULL_FONT, NUMBER_USVS};
 use crate::base::params::{DimenPar, GluePar, IntPar, TokPar};
 use crate::base::token::TokenList;
 use crate::base::units::StrNumber;
 use crate::base::units::{FontId, PrimNum, Scaled};
 use crate::memory::glue_store::GlueSpecId;
 use crate::memory::mem::{MemState, ZERO_GLUE};
-use crate::memory::mem_types::zeroed_vec;
 use crate::memory::node::{BoxNode, NodePtr, ParShapeNode, PenaltiesNode};
 use crate::preview::journal::{JournaledVec, WordDelta, journaled_fields};
 use crate::print::errors::Abort;
@@ -71,8 +70,8 @@ tables!(
     lc_codes: i32,
     uc_codes: i32,
     sf_codes: SfCode,
-    math_codes: i32,
-    del_codes: i32,
+    math_codes: CodeChange,
+    del_codes: CodeChange,
 );
 
 impl EqtbState {
@@ -156,8 +155,8 @@ pub(crate) struct EqtbState {
     pub lc_codes: Table<LcLoc, i32>,
     pub uc_codes: Table<UcLoc, i32>,
     pub sf_codes: Table<SfLoc, SfCode>,
-    pub math_codes: Table<MathLoc, i32>,
-    pub del_codes: Table<DelLoc, i32>,
+    pub math_codes: Table<MathLoc, CodeChange>,
+    pub del_codes: Table<DelLoc, CodeChange>,
     pub inter_char: SparseTable<InterCharPair, TokenList>,
     pub boxes: Table<BoxLoc, Option<NodePtr<BoxNode>>>,
     pub prim: JournaledVec<PrimEntry>,
@@ -205,8 +204,8 @@ impl EqtbState {
     pub(crate) fn alloc_tables(&mut self) {
         self.cs_top = CsId::top(self.hash_extra);
         let cs = self.cs_top.index() + 1;
-        self.meanings = Table::at_level(cs, Command::UndefinedCs, LEVEL_ZERO);
-        self.cs_text = zeroed_vec(self.cs_top.text_index().map_or(0, |i| i + 1)).into();
+        self.meanings = Table::new(cs, Command::UndefinedCs);
+        self.cs_text = bytemuck::zeroed_vec(self.cs_top.text_index().map_or(0, |i| i + 1)).into();
         self.names.clear();
         self.ints = Table::new(IntLoc::LEN, 0);
         self.inter_char.clear();
@@ -218,11 +217,11 @@ impl EqtbState {
         self.fonts = Table::new(FontLoc::LEN, NULL_FONT);
         let usvs = NUMBER_USVS as usize;
         self.cat_codes = Table::new(usvs, Cmd::ESCAPE);
-        self.lc_codes = Table::new(usvs, 0);
-        self.uc_codes = Table::new(usvs, 0);
-        self.sf_codes = Table::new(usvs, SfCode::default());
-        self.math_codes = Table::new(usvs, 0);
-        self.del_codes = Table::new(usvs, -1);
+        self.lc_codes = Table::zeroed(usvs);
+        self.uc_codes = Table::zeroed(usvs);
+        self.sf_codes = Table::zeroed(usvs);
+        self.math_codes = Table::zeroed(usvs);
+        self.del_codes = Table::zeroed(usvs);
     }
 }
 
@@ -305,11 +304,13 @@ impl EqtbState {
     }
     #[inline]
     pub(crate) fn math_code(&self, c: i32) -> i32 {
-        self.math_codes.get(MathLoc::of(c))
+        let loc = MathLoc::of(c);
+        loc.code(self.math_codes.get(loc))
     }
     #[inline]
     pub(crate) fn del_code(&self, c: i32) -> i32 {
-        self.del_codes.get(DelLoc::of(c))
+        let loc = DelLoc::of(c);
+        loc.code(self.del_codes.get(loc))
     }
 
     #[inline]

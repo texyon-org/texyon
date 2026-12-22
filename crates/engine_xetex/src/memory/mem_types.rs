@@ -1,44 +1,12 @@
 //! The word-level records of the engine arenas.
 
-use std::alloc;
-use std::alloc::Layout;
 use std::mem::size_of;
 
 use crate::base::mode::Mode;
-use crate::base::units::{MemAddr, MemIdx, MemPtr, Scaled, StrNumber};
+use crate::base::units::{MemAddr, MemIdx, MemPtr, Scaled};
 use crate::memory::mem::{CONTRIB_HEAD, MemState};
 use crate::memory::node::{FractionNoad, NodePtr};
 use crate::print::errors::Abort;
-
-/// Word types whose all-zero bit pattern is a valid value.
-///
-/// # Safety
-/// Every field of an implementor must be valid at all-zero bits.
-pub(crate) unsafe trait ZeroWord: Copy {}
-// SAFETY: every bit pattern is a valid u32.
-unsafe impl ZeroWord for u32 {}
-// SAFETY: a `StrNumber` is an `i32`, valid at every bit pattern.
-unsafe impl ZeroWord for StrNumber {}
-
-/// A `Vec` of `len` zeroed words that leaves untouched pages unmapped.
-///
-/// `vec![zero; len]` would write every word of the large arenas up front.
-pub(crate) fn zeroed_vec<T: ZeroWord>(len: usize) -> Vec<T> {
-    if len == 0 {
-        return Vec::new();
-    }
-    let layout = Layout::array::<T>(len).expect("arena size overflow");
-    // SAFETY: `layout` is non-zero-sized and all-zero bytes are a valid `T`
-    // (`ZeroWord` contract). Length == capacity matches the allocation
-    // layout, so `Vec`'s destructor deallocates with the same layout.
-    unsafe {
-        let ptr = alloc::alloc_zeroed(layout) as *mut T;
-        if ptr.is_null() {
-            alloc::handle_alloc_error(layout);
-        }
-        Vec::from_raw_parts(ptr, len, len)
-    }
-}
 
 #[derive(Copy, Clone)]
 pub struct ListStateRecord {

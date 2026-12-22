@@ -598,7 +598,7 @@ mod tests {
         let cs = NameSlot::from_raw(0).cs();
         let mut eqtb = EqtbState {
             cs_text: vec![StrNumber::NONE; 1].into(),
-            meanings: Table::at_level(cs.index() + 1, Command::UndefinedCs, 0),
+            meanings: Table::new(cs.index() + 1, Command::UndefinedCs),
             ..Default::default()
         };
         eqtb.arm();

@@ -4,6 +4,7 @@ use bytemuck::{Pod, Zeroable};
 
 use crate::base::codes::code_enum;
 use crate::base::command::Command;
+use crate::base::consts::LEVEL_ZERO;
 use crate::base::params::{DimenPar, GluePar, IntPar, TokPar};
 use crate::base::token::TokenList;
 use crate::base::units::{FontId, MemPtr, Scaled};
@@ -15,7 +16,15 @@ use crate::tables::cs::CsId;
 
 use super::table::{EqValue, impl_eq_loc};
 
-impl_eq_loc!(CsId, Table, Command, meanings, Cs, |cs| CsId::index(cs));
+impl_eq_loc!(
+    CsId,
+    Table,
+    Command,
+    meanings,
+    Cs,
+    |cs| CsId::index(cs),
+    LEVEL_ZERO
+);
 
 /// A register number: `\count`, `\dimen`, `\skip`, `\muskip`, `\toks` or `\box` 0 to 32767.
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Hash, Default)]

@@ -39,6 +39,7 @@ impl From<CharClass> for i32 {
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Hash, Default, Pod, Zeroable)]
 #[repr(C)]
 pub(crate) struct SfCode {
+    /// The factor XOR INITEX's 1000, so that an untouched entry is zero.
     factor: u16,
     class: CharClass,
 }
@@ -48,17 +49,18 @@ impl SfCode {
     pub(crate) const MAX_FACTOR: u16 = 0x7FFF;
     /// INITEX's code for most characters.
     pub(crate) const NORMAL: SfCode = SfCode {
-        factor: 1000,
+        factor: 0,
         class: CharClass(0),
     };
+    const NORMAL_FACTOR: u16 = 1000;
     /// INITEX's code for uppercase letters.
     pub(crate) const UPPERCASE: SfCode = SfCode {
-        factor: 999,
+        factor: 999 ^ Self::NORMAL_FACTOR,
         class: CharClass(0),
     };
 
     pub(crate) fn factor(self) -> u16 {
-        self.factor
+        self.factor ^ Self::NORMAL_FACTOR
     }
 
     pub(crate) fn class(self) -> CharClass {
@@ -70,7 +72,10 @@ impl SfCode {
         let factor = u16::try_from(factor)
             .ok()
             .filter(|&f| f <= Self::MAX_FACTOR)?;
-        Some(SfCode { factor, ..self })
+        Some(SfCode {
+            factor: factor ^ Self::NORMAL_FACTOR,
+            ..self
+        })
     }
 
     pub(crate) fn with_class(self, class: CharClass) -> SfCode {
@@ -79,14 +84,12 @@ impl SfCode {
 
     /// The WEB packing: the class times 65536 plus the factor.
     pub(crate) fn packed(self) -> i32 {
-        i32::from(self.class) * 65536 + i32::from(self.factor)
+        i32::from(self.class) * 65536 + i32::from(self.factor())
     }
 
     pub(crate) fn from_packed(packed: i32) -> Option<SfCode> {
         let class = CharClass::new(packed / 65536)?;
-        SfCode::default()
-            .with_class(class)
-            .with_factor(packed % 65536)
+        SfCode::NORMAL.with_class(class).with_factor(packed % 65536)
     }
 }
 
@@ -157,11 +160,53 @@ code_loc!(
 code_loc!(
     /// A `\mathcode` entry, in XeTeX's encoding.
     MathLoc,
-    i32,
+    CodeChange,
     math_codes,
     Math
 );
-code_loc!(DelLoc, i32, del_codes, Del);
+code_loc!(DelLoc, CodeChange, del_codes, Del);
+
+/// A `\mathcode` or `\delcode` XOR INITEX's code for the character, so that an
+/// untouched entry is zero.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Hash, Default, Pod, Zeroable)]
+#[repr(transparent)]
+pub(crate) struct CodeChange(i32);
+
+impl EqValue for CodeChange {}
+
+impl CodeChange {
+    pub(crate) const fn raw(self) -> i32 {
+        self.0
+    }
+
+    pub(crate) const fn from_raw(raw: i32) -> CodeChange {
+        CodeChange(raw)
+    }
+}
+
+impl MathLoc {
+    #[inline]
+    pub(crate) fn change(self, code: i32) -> CodeChange {
+        CodeChange(code ^ self.raw())
+    }
+
+    #[inline]
+    pub(crate) fn code(self, change: CodeChange) -> i32 {
+        change.0 ^ self.raw()
+    }
+}
+
+impl DelLoc {
+    const INITIAL: i32 = -1;
+
+    pub(crate) fn change(self, code: i32) -> CodeChange {
+        CodeChange(code ^ Self::INITIAL)
+    }
+
+    pub(crate) fn code(self, change: CodeChange) -> i32 {
+        change.0 ^ Self::INITIAL
+    }
+}
 
 code_enum! {
     pub(crate) enum CodeTable: u8 {

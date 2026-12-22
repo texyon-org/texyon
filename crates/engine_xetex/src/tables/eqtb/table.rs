@@ -3,6 +3,8 @@
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
 
+use bytemuck::Zeroable;
+
 use crate::base::cmd::Cmd;
 use crate::base::command::Command;
 use crate::base::consts::LEVEL_ONE;
@@ -37,6 +39,8 @@ impl EqValue for Scaled {}
 pub(crate) trait EqLoc: Copy {
     type Value: EqValue;
     type Store: EqStore<Self, Self::Value>;
+    /// The level of an entry nothing assigned yet.
+    const FRESH_LEVEL: u16 = LEVEL_ONE;
     fn index(self) -> usize;
     fn table(eqtb: &EqtbState) -> &Self::Store;
     fn table_mut(eqtb: &mut EqtbState) -> &mut Self::Store;
@@ -45,10 +49,11 @@ pub(crate) trait EqLoc: Copy {
 
 /// Implements [`EqLoc`] for `$loc`, kept in `eqtb.$table` and saved as `Restore::$restore`.
 macro_rules! impl_eq_loc {
-    ($loc:ty, $store:ident, $value:ty, $table:ident, $restore:ident, |$l:ident| $index:expr) => {
+    ($loc:ty, $store:ident, $value:ty, $table:ident, $restore:ident, |$l:ident| $index:expr $(, $fresh:expr)?) => {
         impl $crate::tables::eqtb::EqLoc for $loc {
             type Value = $value;
             type Store = $crate::tables::eqtb::$store<Self, $value>;
+            $(const FRESH_LEVEL: u16 = $fresh;)?
             #[inline(always)]
             fn index(self) -> usize {
                 let $l = self;
@@ -145,6 +150,7 @@ pub(crate) struct Old<L: EqLoc> {
 /// One table: a value and a level per location, journaled for checkpoints.
 pub(crate) struct Table<I, T: Copy> {
     values: JournaledVec<T>,
+    /// Each level XOR [`EqLoc::FRESH_LEVEL`], so that untouched entries are zero.
     levels: JournaledVec<u16>,
     _index: PhantomData<fn(I)>,
 }
@@ -161,13 +167,21 @@ impl<I, T: Copy> Default for Table<I, T> {
 
 impl<I: EqLoc<Value = T>, T: EqValue> Table<I, T> {
     pub(crate) fn new(len: usize, value: T) -> Self {
-        Self::at_level(len, value, LEVEL_ONE)
-    }
-
-    pub(crate) fn at_level(len: usize, value: T, level: u16) -> Self {
         Self {
             values: vec![value; len].into(),
-            levels: vec![level; len].into(),
+            levels: bytemuck::zeroed_vec(len).into(),
+            ..Self::default()
+        }
+    }
+
+    /// A table whose fresh value is all zero bits, which leaves untouched pages unmapped.
+    pub(crate) fn zeroed(len: usize) -> Self
+    where
+        T: Zeroable,
+    {
+        Self {
+            values: bytemuck::zeroed_vec(len).into(),
+            levels: bytemuck::zeroed_vec(len).into(),
             ..Self::default()
         }
     }
@@ -175,7 +189,7 @@ impl<I: EqLoc<Value = T>, T: EqValue> Table<I, T> {
     pub(crate) fn fill(&mut self, value: T, level: u16) {
         for k in 0..self.values.len() {
             self.values.set(k, value);
-            self.levels.set(k, level);
+            self.levels.set(k, level ^ I::FRESH_LEVEL);
         }
     }
 
@@ -186,14 +200,14 @@ impl<I: EqLoc<Value = T>, T: EqValue> Table<I, T> {
 
     #[inline]
     pub(crate) fn level(&self, i: I) -> u16 {
-        self.levels[i.index()]
+        self.levels[i.index()] ^ I::FRESH_LEVEL
     }
 
     #[inline]
     pub(crate) fn set(&mut self, i: I, value: T, level: u16) {
         let k = i.index();
         self.values.set(k, value);
-        self.levels.set(k, level);
+        self.levels.set(k, level ^ I::FRESH_LEVEL);
     }
 
     #[inline]

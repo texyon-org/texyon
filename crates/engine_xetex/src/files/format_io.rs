@@ -34,7 +34,6 @@ use crate::fonts::tfm::{
 use crate::fonts::{AAT_FONT_FLAG, LigChar, OTGR_FONT_FLAG, PerFont};
 use crate::memory::glue_store::{GlueSpec, GlueSpecId, GlueStore, STATIC_SPECS};
 use crate::memory::mem::{CONTRIB_HEAD, PAGE_HEAD, RESERVED_WORDS};
-use crate::memory::mem_types::zeroed_vec;
 use crate::memory::node::{NodePtr, View};
 use crate::preview::journal::JournaledVec;
 use crate::print::errors::{Abort, InteractionMode, error};
@@ -44,7 +43,9 @@ use crate::print::{
 };
 use crate::state::EngineState;
 use crate::tables::cs::{CsId, NameSlot};
-use crate::tables::eqtb::{CharClass, EqStore, EqtbState, InterCharPair, SfCode, ShapeRef};
+use crate::tables::eqtb::{
+    CharClass, CodeChange, EqStore, EqtbState, InterCharPair, SfCode, ShapeRef,
+};
 use crate::tables::hash::{HASH_SIZE, PrimEntry};
 
 const FORMAT_HEADER_MAGIC: i32 = 0x5454_4E43;
@@ -200,7 +201,7 @@ impl FmtItem for MemPtr {
 }
 
 newtype_item!(
-    GlueSpecId, TokenList, Scaled, StrNumber, PoolPos, TriePtr, LigChar
+    GlueSpecId, TokenList, Scaled, StrNumber, PoolPos, TriePtr, LigChar, CodeChange
 );
 
 impl FmtItem for CsId {
@@ -776,7 +777,7 @@ fn dynamic_memory<S: FmtStream>(s: &mut S, st: &mut EngineState) -> Result<(), A
     let last = MemIdx::from_raw(words - 1);
     s.items_in(&mut mem.free.0, None, last)?;
     if S::LOADING {
-        mem.data = zeroed_vec(usize::try_from(words).map_err(|_| bad_fmt())?).into();
+        mem.data = bytemuck::zeroed_vec(usize::try_from(words).map_err(|_| bad_fmt())?).into();
     }
     s.items(mem.data.unjournaled_mut())?;
     token_lists(s, &mut mem.tokens)?;
@@ -864,7 +865,10 @@ fn dump_runs<S: FmtStream, T: FmtItem>(
     }
 }
 
-fn undump_runs<S: FmtStream, T: FmtItem>(s: &mut S, v: &mut [T]) -> Result<(), Abort> {
+/// Loads what [`dump_runs`] wrote into `v`, whose entries are all the same.
+/// Leaves repeats of that value alone, so their memory stays untouched.
+fn undump_runs<S: FmtStream, T: FmtItem + PartialEq>(s: &mut S, v: &mut [T]) -> Result<(), Abort> {
+    let fresh = v.first().copied();
     let mut k = 0;
     loop {
         let mut x = 0;
@@ -880,7 +884,9 @@ fn undump_runs<S: FmtStream, T: FmtItem>(s: &mut S, v: &mut [T]) -> Result<(), A
         let n = usize::try_from(x).ok().filter(|&n| k + n <= v.len());
         let n = n.ok_or_else(bad_fmt)?;
         let repeated = v[k - 1];
-        v[k..k + n].fill(repeated);
+        if Some(repeated) != fresh {
+            v[k..k + n].fill(repeated);
+        }
         k += n;
         if k == v.len() {
             return Ok(());

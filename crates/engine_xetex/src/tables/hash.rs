@@ -25,6 +25,11 @@ impl NameIndex {
         self.0.insert_unique(hash, p, |&q| text(q));
     }
 
+    /// Makes room for `n` names in an empty index.
+    fn reserve(&mut self, n: u32) {
+        self.0 = HashTable::with_capacity(n as usize);
+    }
+
     /// Drops the names in slots from `used` on, which a rewind took back.
     pub(crate) fn forget_from(&mut self, used: u32) {
         self.0.retain(|p| match p.kind() {
@@ -112,6 +117,7 @@ impl EqtbState {
     /// Indexes every named slot in use, after a format load.
     pub(crate) fn index_names(&mut self, strings: &StringsState) {
         self.names.clear();
+        self.names.reserve(self.names_used);
         for slot in NameSlot::used(self.names_used) {
             let p = slot.cs();
             let text = self.text(p);

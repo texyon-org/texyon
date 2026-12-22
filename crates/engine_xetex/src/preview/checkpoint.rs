@@ -576,7 +576,6 @@ mod tests {
     use crate::base::command::{Command, Usv};
     use crate::base::token::{Token, TokenStoreMarks};
     use crate::base::units::{MemIdx, MemPtr, PoolPos, StrNumber};
-    use crate::memory::mem_types::zeroed_vec;
     use crate::tables::cs::CsId;
     use crate::tables::eqtb::{IntLoc, Register, Table};
 
@@ -607,9 +606,9 @@ mod tests {
 
     fn state() -> EngineState<'static> {
         let mut st = EngineState::default();
-        st.mem.data = zeroed_vec(8).into();
+        st.mem.data = bytemuck::zeroed_vec(8).into();
         st.eqtb.cs_text = vec![StrNumber::NONE; 1].into();
-        st.eqtb.meanings = Table::at_level(4, Command::UndefinedCs, 0);
+        st.eqtb.meanings = Table::new(4, Command::UndefinedCs);
         st.eqtb.ints = Table::new(IntLoc::LEN, 0);
         st.arm();
         st

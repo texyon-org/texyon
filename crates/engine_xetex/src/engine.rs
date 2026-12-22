@@ -37,7 +37,6 @@ use crate::memory::mem::{
     CONTRIB_HEAD, END_SPAN, FIL_GLUE, FIL_NEG_GLUE, FILL_GLUE, FIXED_HEADS, FreeLists, PAGE_HEAD,
     PAGE_INS_HEAD, RESERVED_WORDS, SS_GLUE, ZERO_GLUE,
 };
-use crate::memory::mem_types::zeroed_vec;
 use crate::memory::node::{NodePtr, PageInsNode};
 use crate::preview::journal::{Journaled, JournaledVec};
 use crate::print::errors::{Abort, InteractionMode, OrConfusion};
@@ -367,8 +366,6 @@ fn initialize_more_initex_variables(st: &mut EngineState, format_ident: StrNumbe
 
     for k in 0..NUMBER_USVS {
         eqtb.cat_codes.set_value(CatLoc::of(k), Cmd::OtherChar);
-        eqtb.math_codes.set_value(MathLoc::of(k), k);
-        eqtb.sf_codes.set_value(SfLoc::of(k), SfCode::NORMAL);
     }
 
     for (c, cat) in [
@@ -383,8 +380,9 @@ fn initialize_more_initex_variables(st: &mut EngineState, format_ident: StrNumbe
     }
 
     for k in (i32::from(b'0'))..=(i32::from(b'9')) {
+        let loc = MathLoc::of(k);
         eqtb.math_codes
-            .set_value(MathLoc::of(k), k + set_class(VAR_FAM_CLASS));
+            .set_value(loc, loc.change(k + set_class(VAR_FAM_CLASS)));
     }
 
     for k in (i32::from(b'A'))..=(i32::from(b'Z')) {
@@ -392,7 +390,8 @@ fn initialize_more_initex_variables(st: &mut EngineState, format_ident: StrNumbe
         for c in [k, lower] {
             eqtb.cat_codes.set_value(CatLoc::of(c), Cmd::Letter);
             let math = c + set_family(1) + set_class(VAR_FAM_CLASS);
-            eqtb.math_codes.set_value(MathLoc::of(c), math);
+            let loc = MathLoc::of(c);
+            eqtb.math_codes.set_value(loc, loc.change(math));
             eqtb.lc_codes.set_value(LcLoc::of(c), lower);
             eqtb.uc_codes.set_value(UcLoc::of(c), k);
         }
@@ -406,7 +405,9 @@ fn initialize_more_initex_variables(st: &mut EngineState, format_ident: StrNumbe
     eqtb.set_int_par(IntPar::EscapeChar, i32::from(b'\\'));
     eqtb.set_int_par(IntPar::EndLineChar, i32::from(b'\r'));
 
-    eqtb.del_codes.set_value(DelLoc::of(i32::from(b'.')), 0);
+    let null_delimiter = DelLoc::of(i32::from(b'.'));
+    eqtb.del_codes
+        .set_value(null_delimiter, null_delimiter.change(0));
     eqtb.set_int_par(IntPar::ShowStream, -1);
 
     eqtb.prim_used = PrimNum::LAST;
@@ -618,7 +619,7 @@ pub(crate) fn initialize_engine(
     st.hyph.hyph_link = vec![0; hyph_words];
 
     if st.config.in_initex_mode {
-        st.mem.data = zeroed_vec(RESERVED_WORDS).into();
+        st.mem.data = bytemuck::zeroed_vec(RESERVED_WORDS).into();
         st.mem.free = FreeLists::default();
 
         st.eqtb.alloc_tables();

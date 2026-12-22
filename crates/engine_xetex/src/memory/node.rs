@@ -1311,11 +1311,10 @@ mod tests {
     use crate::fonts::Side;
     use crate::memory::glue_store::GlueSpecId;
     use crate::memory::mem::RESERVED_WORDS;
-    use crate::memory::mem_types::zeroed_vec;
 
     fn fresh_mem(n: usize) -> MemState {
         MemState {
-            data: zeroed_vec(n).into(),
+            data: bytemuck::zeroed_vec(n).into(),
             ..Default::default()
         }
     }
